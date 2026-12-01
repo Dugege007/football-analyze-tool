@@ -7,6 +7,7 @@
 - 开赛后 >3h → 仍 as-of 写入（sim/features 可用），recommend_live_ok=false
 - 规则 mid/close → asof_backfill_mid_rule（R-A；晚补标签 R-D，写规则格）
 - 真实 mid/close（actual/t8|t1）→ 同一执行器 R-F，写真实格，不写规则通道
+- live|rule_1110 → asof_backfill_opening_1110（R-O，只读接口 opening 字段，写 point=open）
 
 例：
   python scripts/rescue_worker.py --dry-run
@@ -201,10 +202,14 @@ def process_one(path: Path, it: dict, *, db: Path, dry_run: bool, now: datetime)
     D = it.get("jingcai_date") or (tk.split("|")[0] if tk else "")
     result = {"target_key": tk, "path": str(path)}
 
-    # 开赛后 >3h：禁即时推荐，sim/features 仍可用。真实通道标签保持 R-F，规则通道为 R-D。
+    # 开赛后 >3h：禁即时推荐，sim/features 仍可用。真实通道标签保持 R-F，规则通道为 R-D；11:10 初盘档为 R-O。
     reco_ok = rq.recommend_live_ok(it.get("kickoff_at"), now=now, hours=SHADOW_HOURS)
-    real = is_real_item(it) and not is_rule_asof_item(it)
-    rescue_rule = "R-F" if real else ("R-A" if reco_ok else "R-D")
+    opening = rq.is_live_rule_1110(it)
+    real = (not opening) and is_real_item(it) and not is_rule_asof_item(it)
+    if opening:
+        rescue_rule = "R-O"
+    else:
+        rescue_rule = "R-F" if real else ("R-A" if reco_ok else "R-D")
     result["recommend_live_ok"] = reco_ok
     result["rescue_rule"] = rescue_rule
 
@@ -213,8 +218,13 @@ def process_one(path: Path, it: dict, *, db: Path, dry_run: bool, now: datetime)
         return result
 
     try:
-        rep = run_asof(D, tk, db, dry_run=False, recommend_live_ok=reco_ok,
-                       rescue_rule=rescue_rule)
+        if opening:
+            from asof_backfill_opening_1110 import run as opening_run  # noqa: WPS433
+            rep = opening_run(D, [tk], db, dry_run=False, recommend_live_ok=reco_ok,
+                              rescue_rule=rescue_rule)
+        else:
+            rep = run_asof(D, tk, db, dry_run=False, recommend_live_ok=reco_ok,
+                           rescue_rule=rescue_rule)
     except Exception as e:
         if is_wait_exceeded(e):
             # 限速器等太久：不计 attempts、不改条目文件，留在 pending 等下一轮
@@ -267,7 +277,11 @@ def process_one(path: Path, it: dict, *, db: Path, dry_run: bool, now: datetime)
             late_note = (
                 "准确 as-of 已写入真实 actual 格；禁即时推荐；可参与模拟与调参；live 不计命中"
                 if rescue_rule == "R-F"
-                else "准确 as-of 已写入规则 mid/close；禁即时推荐；可参与模拟与调参"
+                else (
+                    "接口 opening 字段已写入 point=open / source=5df_live_opening；未使用即时盘或 hist 首跳；禁即时推荐"
+                    if rescue_rule == "R-O"
+                    else "准确 as-of 已写入规则 mid/close；禁即时推荐；可参与模拟与调参"
+                )
             )
             jdump(sp, {
                 "schema": "live_rescue_late_v1",

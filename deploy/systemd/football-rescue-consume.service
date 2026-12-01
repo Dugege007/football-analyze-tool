@@ -1,0 +1,25 @@
+[Unit]
+Description=Consume football live-capture rescue queue (as-of / opening-field backfill)
+After=network-online.target football-live-capture.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=football
+Group=football
+WorkingDirectory=/opt/football-analyze-tool
+EnvironmentFile=/opt/football-data/env
+Environment=ODDS_DATA_DIR=/opt/football-data/odds-data
+Environment=FORMAL_MERGED=1
+Environment=V2D3_DB_PATH=/opt/football-data/app_latest.db
+Environment=LIVE_CAPTURE_CREATE_MATCHES=0
+Environment=FAT_DISABLE_DOTENV=1
+Environment=PYTHONPATH=/opt/football-analyze-tool/scripts
+Environment=TZ=Asia/Shanghai
+# The worker itself skips 11:00-11:20, 14:55-15:15, 21:55-22:15 and the 15-minute due-avoid window.
+ExecStart=/opt/football-analyze-tool/.venv/bin/python /opt/football-analyze-tool/scripts/live/rescue_worker.py --max 8 --daily-cap 40
+Nice=10
+SuccessExitStatus=0
+
+[Install]
+WantedBy=multi-user.target
