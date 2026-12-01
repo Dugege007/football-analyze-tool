@@ -159,7 +159,7 @@ OUT_DIR = Path(str(_ODDS_DATA_DIR / "backfill/jc-match-rows-2026-10-08"))
 PROPOSED_ALIASES = Path(str(_ODDS_DATA_DIR / "research/dc_train/team_aliases_proposed.csv"))
 SOURCE_TAG = "jc_match_rows_from_live_plan"
 DEFAULT_SINCE = "2026-10-08"
-KEEP_BACKUPS = 30
+KEEP_BACKUPS = 3  # unused for full-DB copies; those now go to writer-safety-backups
 
 
 def now_cn() -> datetime:
@@ -335,20 +335,21 @@ def guard(db: Path) -> Path:
 
 
 def backup(db: Path) -> Path:
-    d = BAK_ROOT / f"jc-match-rows-{now_cn():%Y%m%dT%H%M%S}"
-    d.mkdir(parents=True, exist_ok=True)
-    out = d / "app.db"
-    src = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=30)
-    dst = sqlite3.connect(str(out))
-    src.backup(dst)
-    dst.close()
-    src.close()
-    olds = sorted(BAK_ROOT.glob("jc-match-rows-*"))
-    for o in olds[:-KEEP_BACKUPS]:
-        for f in o.iterdir():
-            f.unlink()
-        o.rmdir()
-    return out
+    # Shared safety copies under /opt/football-data/writer-safety-backups/ (keep 3).
+    # Do not write another full-DB replica under api/backups.
+    import sys
+    _candidates = [
+        Path("/opt/football-data/ops/scripts"),
+        Path(__file__).resolve().parent.parent,  # repo scripts/ from scripts/live/*.py
+        Path(__file__).resolve().parent.parent.parent / "scripts",  # repo scripts/ from api/scripts/*.py
+    ]
+    for _c in _candidates:
+        if (_c / "writer_safety_backup.py").is_file():
+            if str(_c) not in sys.path:
+                sys.path.insert(0, str(_c))
+            break
+    from writer_safety_backup import backup_writer_safety
+    return backup_writer_safety(db, tag="jc-match-rows")
 
 
 def _jc_gate_items(unmatched_team: list[dict], unmatched_league: list[dict]) -> list[dict]:
