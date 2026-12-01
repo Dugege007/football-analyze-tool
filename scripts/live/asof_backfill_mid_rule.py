@@ -169,9 +169,39 @@ def assert_safe_db(db: Path) -> Path:
 
 
 def backup_replica(db: Path) -> Path:
+    # Shared safety copies under writer-safety-backups (keep 3) when the
+    # helper is installed. Never accumulate unbounded full-DB copies under
+    # live/backups (that filled the 40G root on 2026-11-29 during rescue).
+    import sys
+    import sqlite3
+    _candidates = [
+        Path("/opt/football-data/ops/scripts"),
+        Path(__file__).resolve().parent.parent,  # repo scripts/ from scripts/live/*.py
+        Path(__file__).resolve().parent.parent.parent / "scripts",
+    ]
+    for _c in _candidates:
+        if (_c / "writer_safety_backup.py").is_file():
+            if str(_c) not in sys.path:
+                sys.path.insert(0, str(_c))
+            from writer_safety_backup import backup_writer_safety
+            return backup_writer_safety(db, tag="asof")
     D_BAK.mkdir(parents=True, exist_ok=True)
     out = D_BAK / f"v2d3_app_{now_cn():%Y%m%dT%H%M%S}_asof.db"
-    shutil.copy2(db, out)
+    src = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+    try:
+        dst = sqlite3.connect(str(out))
+        try:
+            src.backup(dst)
+        finally:
+            dst.close()
+    finally:
+        src.close()
+    baks = sorted(D_BAK.glob("v2d3_app_*_asof.db"), key=lambda p: (p.stat().st_mtime, p.name))
+    for oldp in baks[:-1]:
+        try:
+            oldp.unlink()
+        except OSError:
+            pass
     return out
 
 
