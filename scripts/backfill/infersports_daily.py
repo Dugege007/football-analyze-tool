@@ -38,6 +38,7 @@ _BACKUP_DIR = _rp_env('BACKUP_DIR', _REPO_ROOT / 'backups' / 'football')
 # --- end path config ---
 
 import json, os, sys, time, datetime as dt, urllib.request, urllib.error
+from infersports_quota import period_used, reserve_reached
 BASE = "https://api.infersports.dev"
 KEY = os.environ.get("INFERSPORTS_API_KEY", "").strip()
 if not KEY:
@@ -48,7 +49,8 @@ MERGED = f"{ROOT}/merged/infersports_daily"
 STATE = f"{ROOT}/logs/infersports_daily_state.json"
 RUNS = f"{ROOT}/logs/infersports_daily_runs.jsonl"
 TZ = dt.timezone(dt.timedelta(hours=8))
-# 每日调用上限与预留量取决于你自己的 InferSports 账户（见 config.example.env）
+# 每日调用上限与预留量取决于你自己的 InferSports 账户（见 config.example.env）。
+# /v1/usage 的 usage.requests 是累计值，判断预留时必须换成当日/本期用量。
 DAILY_LIMIT = int(os.environ.get("INFERSPORTS_DAILY_LIMIT", "1000"))
 RESERVE = int(os.environ.get("INFERSPORTS_DAILY_RESERVE", "100"))
 GAP_START = dt.date(2026, 9, 15)
@@ -161,8 +163,13 @@ def main():
         days = [d for d in days if d == yday or d.isoformat() not in state["done"]]
     res = []
     used0 = (usage.get("usage") or {}).get("requests", 0)
+    calls_at_fetch = calls
+    period0, quota_source = period_used(usage, state, today, calls_at_fetch)
+    json.dump(state, open(STATE, "w"), ensure_ascii=False, indent=1)  # keep the local-day usage snapshot even if we later skip
     for d in days:
-        if used0 + calls > DAILY_LIMIT - RESERVE: res.append({"day": d.isoformat(), "skipped": "reserve"}); break
+        extra = calls - calls_at_fetch
+        if reserve_reached(period0, extra, DAILY_LIMIT, RESERVE):
+            res.append({"day": d.isoformat(), "skipped": "reserve"}); break
         r = do_day(d, health, stale_feed); res.append(r)
         state["done"][d.isoformat()] = {**r, "stale": bool(stale_feed), "feed_as_of": health.get("as_of"), "at": dt.datetime.now(TZ).isoformat()}
         json.dump(state, open(STATE, "w"), ensure_ascii=False, indent=1)  # save per day so a timeout keeps progress
@@ -170,7 +177,8 @@ def main():
     state["last_health"] = {"status": health.get("status"), "feed_live": health.get("feed_live"), "as_of": health.get("as_of"), "as_of_stale": health.get("as_of_stale")}
     json.dump(state, open(STATE, "w"), ensure_ascii=False, indent=1)
     run = {"at": dt.datetime.now(TZ).isoformat(), "health": state["last_health"], "prev_health": prev, "stale": bool(stale_feed),
-           "calls": calls, "usage_before": used0, "days": res}
+           "calls": calls, "usage_before": used0, "period_used_before": period0, "quota_source": quota_source,
+           "daily_limit": DAILY_LIMIT, "reserve": RESERVE, "days": res}
     open(RUNS, "a").write(json.dumps(run, ensure_ascii=False) + "\n")
     print(json.dumps(run, ensure_ascii=False, indent=1))
 
