@@ -2,6 +2,9 @@
 
 节奏按 docs/schema/v2_0-result-ingest-schedule.md（用户 2026-10-07 拍板）：
 开赛后 3 小时主拉，之后每 30 分钟补拉一次，开赛后 6 小时截止；截止后仍没有赛果的场次挂日核对队列。
+日常 daemon / once 不会在开赛 +6 小时之后自动写分。另提供受控子命令 late_backfill：
+只处理比赛行建晚、或 3–6 小时窗口内没有拉取记录、且仍在最近 7 天内的场次，每场最多补拉一次。
+退票、取消、推迟、腰斩仍只打标，不写可结算比分。更早的历史缺口不会被这个子命令反复重拉。
 
 来源：
 - 竞彩网赛果（sporttery，getUniformMatchResultV1 的原始分页 JSON）。本机出口通常被拦（HTTP 567），
@@ -63,6 +66,10 @@ PROD_DB = os.environ.get("APP_DB_PATH", "/workspace/match-analysis-api/data/app.
 FORMAL_MERGED = os.environ.get("FORMAL_MERGED", "").strip() == "1" or os.path.exists(
     os.path.join(os.path.dirname(PROD_DB), "FORMAL_MERGED.flag"))
 MAIN_PULL_H, RETRY_MIN, CUTOFF_H = 3, 30, 6
+# 受控过截止补拉：只看最近若干天，且每场最多尝试一次，避免把更早的历史缺口反复重拉。
+LATE_BACKFILL_MAX_AGE_H = 24 * 7
+LATE_BACKFILL_MAX_ATTEMPTS = 1
+LATE_BACKFILL_VOID_FLAGS = frozenset({"refund", "postponed", "cancelled", "abandoned"})
 GAP_SEC = 3.0
 BACKUP_KEEP = 24
 
@@ -705,6 +712,230 @@ def cutoff_expired(con, now, since):
         ko = dt.datetime.fromisoformat(row[3])
         if dt.timedelta(hours=CUTOFF_H) < now - ko <= dt.timedelta(hours=CUTOFF_H + 48) and (not since or row[3] >= since):
             out.append(dict(zip(("id", "jingcai_date", "jc_id", "kickoff_at", "scope", "home", "away"), row)))
+    return out
+
+
+
+def parse_cn_datetime(value: str | None) -> dt.datetime | None:
+    """把库里的开赛时间或 created_at 解析成带北京时区的时间。解析失败返回 None。"""
+    if value is None:
+        return None
+    text_value = str(value).strip()
+    if not text_value:
+        return None
+    try:
+        out = dt.datetime.fromisoformat(text_value)
+    except ValueError:
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M:%S%z"):
+            try:
+                out = dt.datetime.strptime(text_value, fmt)
+                break
+            except ValueError:
+                out = None
+        if out is None:
+            return None
+    if out.tzinfo is None:
+        out = out.replace(tzinfo=TZ)
+    return out
+
+
+def window_missed_reason(match: dict, last_pull: str | None) -> str | None:
+    """若 3–6 小时自动窗口已被错过，返回原因码；窗口内已经拉过则返回 None。
+
+    原因包括：比赛行在开赛之后才入库，或窗口内没有 last_pull 记录（服务当时没在跑）。
+    """
+    ko = parse_cn_datetime(match.get("kickoff_at"))
+    if ko is None:
+        return None
+    window_start = ko + dt.timedelta(hours=MAIN_PULL_H)
+    window_end = ko + dt.timedelta(hours=CUTOFF_H)
+    last = parse_cn_datetime(last_pull)
+    in_window = last is not None and window_start <= last <= window_end
+    if in_window:
+        return None
+    created = parse_cn_datetime(match.get("created_at"))
+    if created is not None and created > ko:
+        if created >= window_end:
+            return "row_created_after_cutoff"
+        return "row_created_after_kickoff"
+    if last is None:
+        return "no_pull_in_window"
+    if last > window_end:
+        return "first_pull_after_cutoff"
+    return "no_pull_in_window"
+
+
+def late_backfill_open_void_ids(con: sqlite3.Connection) -> set[int]:
+    """尚未解除的退票/取消/推迟/腰斩场次。这些场次不再进入受控补拉写分。"""
+    placeholders = ", ".join("?" for _ in LATE_BACKFILL_VOID_FLAGS)
+    rows = con.execute(
+        "select distinct match_id from result_ingest_flags "
+        f"where flag in ({placeholders}) and resolved_at is null",
+        tuple(LATE_BACKFILL_VOID_FLAGS),
+    ).fetchall()
+    return {int(r[0]) for r in rows}
+
+
+def late_backfill_candidates(
+    con: sqlite3.Connection,
+    now: dt.datetime,
+    state: dict,
+    *,
+    lookback_hours: int | None = None,
+    since: str | None = None,
+) -> list[dict]:
+    """选出可以做一次受控过截止补拉的场次。
+
+    仍然要求已经过了开赛 +6 小时；超过 lookback（默认 7 天）的历史缺口一律跳过。
+    每场在 state['late_backfill_attempted'] 里最多记一次，不会无限期重拉。
+    """
+    lookback = LATE_BACKFILL_MAX_AGE_H if lookback_hours is None else max(1, int(lookback_hours))
+    cols = {row[1] for row in con.execute("pragma table_info(matches)")}
+    created_sql = "m.created_at" if "created_at" in cols else "null"
+    q = (
+        "select m.id, m.jingcai_date, m.jc_id, m.kickoff_at, m.scope, m.home_team, m.away_team, "
+        f"{created_sql} from matches m left join results r on r.match_id = m.id "
+        "where r.match_id is null and m.kickoff_at is not null"
+    )
+    args: list = []
+    if since:
+        q += " and m.kickoff_at >= ?"
+        args.append(since)
+    void_ids = late_backfill_open_void_ids(con) if con.execute(
+        "select 1 from sqlite_master where name='result_ingest_flags'"
+    ).fetchone() else set()
+    attempted = (state or {}).get("late_backfill_attempted") or {}
+    out = []
+    for row in con.execute(q, args):
+        rec = dict(zip(("id", "jingcai_date", "jc_id", "kickoff_at", "scope", "home", "away", "created_at"), row))
+        ko = parse_cn_datetime(rec["kickoff_at"])
+        if ko is None:
+            continue
+        age = now - ko
+        if age <= dt.timedelta(hours=CUTOFF_H):
+            continue
+        if age > dt.timedelta(hours=lookback):
+            rec["skip_reason"] = "older_than_lookback"
+            continue
+        if rec["id"] in void_ids:
+            rec["skip_reason"] = "already_void"
+            continue
+        prior = attempted.get(str(rec["id"])) or attempted.get(rec["id"])
+        attempts = 1 if prior else 0
+        if isinstance(prior, dict):
+            attempts = int(prior.get("attempts") or 1)
+        if attempts >= LATE_BACKFILL_MAX_ATTEMPTS:
+            rec["skip_reason"] = "already_attempted"
+            continue
+        reason = window_missed_reason(rec, None if not state else (state.get("last_pull") or {}).get(str(rec["id"])))
+        if not reason:
+            rec["skip_reason"] = "window_already_tried"
+            continue
+        rec["late_reason"] = reason
+        rec["age_h"] = age.total_seconds() / 3600
+        out.append(rec)
+    return out
+
+
+def mark_late_backfill_attempted(state: dict, match_ids: list[int], now: dt.datetime) -> None:
+    """把本轮尝试过的场次记下来，避免以后同一场被反复重拉。"""
+    bucket = state.setdefault("late_backfill_attempted", {})
+    stamp = iso(now)
+    for match_id in match_ids:
+        key = str(match_id)
+        prev = bucket.get(key)
+        attempts = 1
+        if isinstance(prev, dict):
+            attempts = int(prev.get("attempts") or 0) + 1
+        elif prev:
+            attempts = 2
+        bucket[key] = {"at": stamp, "attempts": attempts}
+
+
+def run_late_backfill(args, st: "State", cl: "FiveDF | None", now: dt.datetime, log, *, dry_run: bool) -> dict:
+    """执行一次受控过截止补拉。默认只预览；dry_run=False 时才写库并标记已尝试。"""
+    db = check_db_path(args.db)
+    lookback = getattr(args, "late_lookback_hours", None) or LATE_BACKFILL_MAX_AGE_H
+    ro = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=60)
+    try:
+        todo = late_backfill_candidates(
+            ro, now, st.d, lookback_hours=lookback, since=getattr(args, "since", None),
+        )
+    finally:
+        ro.close()
+    out = {
+        "cmd": "late_backfill",
+        "dry_run": dry_run,
+        "due": len(todo),
+        "inserted": 0,
+        "flagged": 0,
+        "candidates": [
+            {
+                "match_id": m["id"],
+                "jc_id": m["jc_id"],
+                "jingcai_date": m["jingcai_date"],
+                "match": f"{m['home']} 对 {m['away']}",
+                "kickoff_at": m["kickoff_at"],
+                "created_at": m.get("created_at"),
+                "late_reason": m.get("late_reason"),
+            }
+            for m in todo
+        ],
+        "plan": [],
+    }
+    if not todo:
+        log("受控过截止补拉：没有符合条件的场次。")
+        return out
+    days = sorted({m["jingcai_date"] for m in todo if m.get("jingcai_date")})
+    fetched_days: set[str] = set()
+    if cl:
+        for D in days:
+            try:
+                fetch_csl_day(cl, D, Path(args.csl_dir))
+                fetched_days.add(D)
+            except Exception as e:
+                log(f"5DF 清单 {D} 拉取失败：{e}")
+    if days and not getattr(args, "no_sporttery_fetch", False):
+        b = (dt.date.fromisoformat(days[0]) - dt.timedelta(days=1)).isoformat()
+        e = (dt.date.fromisoformat(days[-1]) + dt.timedelta(days=1)).isoformat()
+        if not try_fetch_sporttery(b, e, Path(args.sporttery_dir), Path(args.call_log)):
+            log("竞彩网直连被拦，改读本地缓存。")
+    sp = load_sporttery([args.sporttery_dir] + list(getattr(args, "extra_sporttery_dir", []) or []))
+    lv = load_csl([args.csl_dir])
+    fd_rows_list, fd_names = _load_local_fd(db, Path(getattr(args, "out_dir", "") or "."))
+    decs = []
+    for m in todo:
+        key = (m["jingcai_date"], short_code(m["jc_id"]))
+        raw = decide(sporttery_lookup(sp, m["jingcai_date"], key[1], m["home"], m["away"]), lv.get(key))
+        dec = annotate_red_cards(raw, lv.get(key), _fd_row_for_match(fd_rows_list, fd_names, m))
+        decs.append((m, dec))
+        out["plan"].append({
+            "match_id": m["id"],
+            "jc_id": m["jc_id"],
+            "action": dec.get("action"),
+            "score": _s(dec.get("score")),
+            "source": dec.get("source"),
+            "sporttery": _s(dec.get("sporttery_score")),
+            "fivedf": _s(dec.get("fivedf_score")),
+            "flags": dec.get("flags"),
+            "late_reason": m.get("late_reason"),
+        })
+        log(
+            f"受控补拉 场次 {m['id']} {m['jc_id']} {m['home']} 对 {m['away']}："
+            f"{dec.get('action')} {_s(dec.get('score'))} 原因 {m.get('late_reason')}"
+        )
+    r = apply(
+        db, decs, Path(args.backup_root),
+        "result-ingest-late-backfill (controlled, sporttery + 5df_csl)",
+        now, dry_run=dry_run,
+    )
+    out.update(inserted=r["inserted"], flagged=r["flagged"], backup=r["backup"], batch_id=r.get("batch_id"),
+               market_settle=r.get("market_settle"))
+    if not dry_run:
+        mark_late_backfill_attempted(st.d, [m["id"] for m in todo], now)
+        st.save()
+        if r["backup"]:
+            prune_backups(Path(args.backup_root))
     return out
 
 
@@ -1845,12 +2076,14 @@ def main(argv=None):
             "红牌来源只用本地 --red-csl-dir 与 --red-fd-dir，不调用接口，不计算竞彩赛果。"
         ),
     )
-    p.add_argument("cmd", choices=["daemon", "once", "backfill", "summary", "sporttery_import", "crosscheck",
+    p.add_argument("cmd", choices=["daemon", "once", "backfill", "late_backfill", "summary", "sporttery_import", "crosscheck",
                                    "sporttery_crosscheck", "red_cards"])
     p.add_argument("--bundle", default=None, help="sporttery_import：大陆本机（YPC 优先，失败再用 MSI）刷新得到的 latest_bundle.json 在本机上的路径")
     p.add_argument("--note", default=None, help="sporttery_import：没拿到文件时写进汇总的原因")
     p.add_argument("--apply", action="store_true",
-                   help="竞彩网二次核对或红牌历史回填：确认写入数据库。不带这个参数时只列出清单，不修改数据库。")
+                   help="竞彩网二次核对、红牌历史回填或受控过截止补拉：确认写入数据库。不带这个参数时只列出清单，不修改数据库。")
+    p.add_argument("--late-lookback-hours", type=int, default=LATE_BACKFILL_MAX_AGE_H,
+                   help="受控过截止补拉只看开赛后仍在这个小时数以内的场次，默认 168 小时（7 天）。更早的历史缺口不会进入补拉。")
     p.add_argument("--rollback", default=None,
                    help="只用于竞彩网二次核对：审计文件路径。按其中的升级前数值回退来源和单一来源标记。不带 --apply 时只列出将回退的场次。")
     p.add_argument("--sporttery-cache", default=SPORTTERY_CACHE)
@@ -1878,8 +2111,10 @@ def main(argv=None):
         return
     if a.rollback and a.cmd != "sporttery_crosscheck":
         raise SystemExit("--rollback 只用于子命令 sporttery_crosscheck（竞彩网二次核对）。")
-    if a.apply and a.cmd != "sporttery_crosscheck":
-        raise SystemExit("--apply 只用于竞彩网二次核对或红牌历史回填。红牌回填不带 --apply 时只预览，不修改数据库。")
+    if a.apply and a.cmd not in ("sporttery_crosscheck", "late_backfill"):
+        raise SystemExit("--apply 只用于竞彩网二次核对、红牌历史回填或受控过截止补拉。不带 --apply 时只预览，不修改数据库。")
+    if a.cmd == "late_backfill" and a.apply and a.dry_run:
+        raise SystemExit("受控过截止补拉不能同时指定 --apply 和 --dry-run。不带 --apply 时已经是只读预览。")
     if a.cmd == "sporttery_crosscheck" and a.apply and a.dry_run:
         raise SystemExit("竞彩网二次核对不能同时指定 --apply 和 --dry-run。不带 --apply 时已经是只读预览。")
     if not a.db:
@@ -1940,6 +2175,17 @@ def main(argv=None):
             json.dumps({"run_at": iso(now), **r, "matches": rep}, ensure_ascii=False, indent=1), encoding="utf-8")
         import collections
         print(json.dumps(r, ensure_ascii=False), collections.Counter(x["action"] for x in rep))
+    elif a.cmd == "late_backfill":
+        now = now_cn()
+        st = State(od / "state.json")
+        cl = FiveDF(Path(a.call_log)) if os.environ.get("FIVEDOLLAR_FOOTBALL_API_KEY") else None
+        result = run_late_backfill(a, st, cl, now, print, dry_run=not a.apply)
+        report_path = od / ("late_backfill_result.json" if a.apply else "late_backfill_dryrun.json")
+        report_path.write_text(
+            json.dumps({"run_at": iso(now), **result}, ensure_ascii=False, indent=1),
+            encoding="utf-8",
+        )
+        print(json.dumps({k: v for k, v in result.items() if k not in ("plan", "candidates")}, ensure_ascii=False))
     elif a.cmd == "sporttery_crosscheck":
         # 竞彩网二次核对：默认只列出清单。--apply 才在备份之后升级来源。--rollback 按审计文件回退。
         now = now_cn()

@@ -725,3 +725,178 @@ def test_sporttery_crosscheck_help_describes_preview_and_rollback(capsys):
     assert "竞彩网二次核对" in text
     assert "--apply" in text and "--rollback" in text
     assert "不修改数据库" in text
+
+
+def _late_match(mid, ko, created=None, home="主队", away="客队", jc="六001"):
+    return {
+        "id": mid,
+        "jingcai_date": ko.date().isoformat() if hasattr(ko, "date") else "2026-11-24",
+        "jc_id": jc,
+        "kickoff_at": ko.isoformat(),
+        "scope": "jingcai",
+        "home": home,
+        "away": away,
+        "created_at": created.isoformat(sep=" ") if created is not None and created.tzinfo is None else (
+            created.isoformat() if created is not None else None
+        ),
+    }
+
+
+def test_window_missed_reason_late_row_and_service_gap():
+    ko = dt.datetime(2026, 11, 24, 15, 45, tzinfo=TZ)
+    m = _late_match(1, ko, created=dt.datetime(2026, 11, 26, 2, 37, tzinfo=TZ))
+    # 行在截止后才入库，窗口内没有拉取。
+    assert R.window_missed_reason(m, None) == "row_created_after_cutoff"
+    # 窗口内已经拉过，即使建行偏晚也不再补。
+    in_window = (ko + dt.timedelta(hours=4)).isoformat()
+    assert R.window_missed_reason(m, in_window) is None
+    # 行早已存在，但窗口内没有拉取记录：视为服务未在窗口内跑起来。
+    early = _late_match(2, ko, created=dt.datetime(2026, 11, 21, 18, 0, tzinfo=TZ))
+    assert R.window_missed_reason(early, None) == "no_pull_in_window"
+    after = (ko + dt.timedelta(hours=7)).isoformat()
+    assert R.window_missed_reason(early, after) == "first_pull_after_cutoff"
+
+
+def test_due_still_stops_after_cutoff():
+    ko = dt.datetime(2026, 11, 26, 4, 0, tzinfo=TZ)
+    m = {"kickoff_at": ko.isoformat()}
+    assert not R.due(m, None, ko + dt.timedelta(hours=6, minutes=1))
+    assert R.due(m, None, ko + dt.timedelta(hours=5, minutes=59))
+
+
+def test_late_backfill_candidates_honors_lookback_void_and_attempts(tmp_path):
+    db = mkdb(tmp_path)
+    c = sqlite3.connect(db)
+    c.execute("alter table matches add column created_at text")
+    c.execute(
+        "insert into matches(id, match_uid, scope, jingcai_date, jc_id, home_team, away_team, kickoff_at, created_at) "
+        "values (10,'c','jingcai','2026-11-24','二001','纽卡斯尔喷气机','柏太阳神',"
+        "'2026-11-24T15:45:00+08:00','2026-11-26 02:37:58')"
+    )
+    # 更早的历史缺口：不应进入 7 天回看。
+    c.execute(
+        "insert into matches(id, match_uid, scope, jingcai_date, jc_id, home_team, away_team, kickoff_at, created_at) "
+        "values (11,'d','jingcai','2026-10-15','四007','吉达国民','利雅得胜利',"
+        "'2026-10-16T02:00:00+08:00','2026-10-13 18:03:18')"
+    )
+    # 已退票：不应再写分。
+    c.execute(
+        "insert into matches(id, match_uid, scope, jingcai_date, jc_id, home_team, away_team, kickoff_at, created_at) "
+        "values (12,'e','jingcai','2026-11-27','五004','芬洛','瓦尔韦克',"
+        "'2026-11-28T03:00:00+08:00','2026-11-26 02:37:58')"
+    )
+    R.ensure_schema(c)
+    now_flag = dt.datetime(2026, 11, 29, 18, 0, tzinfo=TZ)
+    c.execute(
+        "insert into result_ingest_flags(match_id, flag, detail_json, first_seen_at, last_seen_at) "
+        "values (12, 'refund', '{}', ?, ?)",
+        (R.iso(now_flag), R.iso(now_flag)),
+    )
+    c.commit()
+    now = dt.datetime(2026, 11, 27, 12, 0, tzinfo=TZ)
+    found = R.late_backfill_candidates(c, now, {"last_pull": {}, "late_backfill_attempted": {}})
+    ids = [m["id"] for m in found]
+    assert 10 in ids
+    assert 11 not in ids
+    assert 12 not in ids
+    # 窗口内已经拉过的场次不会进入。
+    pulled = R.late_backfill_candidates(
+        c, now, {"last_pull": {"10": "2026-11-24T20:00:00+08:00"}, "late_backfill_attempted": {}},
+    )
+    assert [m["id"] for m in pulled] == []
+    # 已经尝试过一次的场次不会再进。
+    attempted = R.late_backfill_candidates(
+        c, now, {"last_pull": {}, "late_backfill_attempted": {"10": {"at": "2026-11-27T10:00:00+08:00", "attempts": 1}}},
+    )
+    assert [m["id"] for m in attempted] == []
+    c.close()
+
+
+def test_late_backfill_dry_run_does_not_mark_or_write(tmp_path, monkeypatch):
+    db = mkdb(tmp_path)
+    c = sqlite3.connect(db)
+    c.execute("alter table matches add column created_at text")
+    c.execute(
+        "insert into matches(id, match_uid, scope, jingcai_date, jc_id, home_team, away_team, kickoff_at, created_at) "
+        "values (20,'f','jingcai','2026-11-24','二002','大田市民','北京国安',"
+        "'2026-11-24T18:00:00+08:00','2026-11-26 02:37:58')"
+    )
+    c.commit()
+    c.close()
+    out = tmp_path / "out"
+    out.mkdir()
+    args = argparse.Namespace(
+        db=db,
+        since=None,
+        csl_dir=str(out / "csl"),
+        sporttery_dir=str(out / "sp"),
+        extra_sporttery_dir=[],
+        backup_root=str(tmp_path / "bk"),
+        out_dir=str(out),
+        call_log=str(out / "call_log.tsv"),
+        no_sporttery_fetch=True,
+        late_lookback_hours=24 * 7,
+    )
+    monkeypatch.setattr(R, "try_fetch_sporttery", lambda *a, **k: False)
+    st = R.State(out / "state.json")
+    now = dt.datetime(2026, 11, 27, 12, 0, tzinfo=TZ)
+    result = R.run_late_backfill(args, st, None, now, lambda *a: None, dry_run=True)
+    assert result["dry_run"] is True
+    assert result["due"] == 1
+    assert result["inserted"] == 0
+    assert "20" not in (st.d.get("late_backfill_attempted") or {})
+    con = sqlite3.connect(db)
+    assert con.execute("select count(*) from results where match_id=20").fetchone()[0] == 0
+    con.close()
+
+
+def test_late_backfill_apply_writes_once_and_marks_attempt(tmp_path, monkeypatch):
+    db = mkdb(tmp_path)
+    c = sqlite3.connect(db)
+    c.execute("alter table matches add column created_at text")
+    c.execute(
+        "insert into matches(id, match_uid, scope, jingcai_date, jc_id, home_team, away_team, kickoff_at, created_at) "
+        "values (21,'g','jingcai','2026-11-24','二003','上海海港','武里南联',"
+        "'2026-11-24T20:15:00+08:00','2026-11-26 02:37:58')"
+    )
+    c.commit()
+    c.close()
+    out = tmp_path / "out"
+    out.mkdir()
+    spo = {("2026-11-24", "二003"): {
+        "matchNumStr": "周二003", "matchDate": "2026-11-24",
+        "homeTeam": "上海海港", "awayTeam": "武里南联",
+        "allHomeTeam": "上海海港", "allAwayTeam": "武里南联",
+        "sectionsNo999": "3:1", "poolStatus": "Payout",
+    }}
+    csl = {("2026-11-24", "二003"): {"status": "finished", "status_code": "full", "goals": {"home": 3, "away": 1}}}
+    monkeypatch.setattr(R, "load_sporttery", lambda dirs: spo)
+    monkeypatch.setattr(R, "load_csl", lambda dirs: csl)
+    monkeypatch.setattr(R, "try_fetch_sporttery", lambda *a, **k: False)
+    monkeypatch.setattr(R, "_refresh_market_settle", lambda *a, **k: {"applied": False, "skipped": "test"})
+    monkeypatch.setattr(R, "_enqueue_xg_after_results", lambda *a, **k: {"enqueued": 0})
+    monkeypatch.setattr(R, "_observe_result_names", lambda *a, **k: {"observed": [], "errors": [], "match_text_rewritten": False})
+    args = argparse.Namespace(
+        db=db,
+        since=None,
+        csl_dir=str(out / "csl"),
+        sporttery_dir=str(out / "sp"),
+        extra_sporttery_dir=[],
+        backup_root=str(tmp_path / "bk"),
+        out_dir=str(out),
+        call_log=str(out / "call_log.tsv"),
+        no_sporttery_fetch=True,
+        late_lookback_hours=24 * 7,
+    )
+    st = R.State(out / "state.json")
+    now = dt.datetime(2026, 11, 27, 12, 0, tzinfo=TZ)
+    result = R.run_late_backfill(args, st, None, now, lambda *a: None, dry_run=False)
+    assert result["inserted"] == 1
+    assert "21" in st.d["late_backfill_attempted"]
+    con = sqlite3.connect(db)
+    assert con.execute("select home_goals, away_goals from results where match_id=21").fetchone() == (3, 1)
+    con.close()
+    # 第二次不再写入、也不再入选。
+    result2 = R.run_late_backfill(args, st, None, now, lambda *a: None, dry_run=False)
+    assert result2["due"] == 0
+    assert result2["inserted"] == 0
