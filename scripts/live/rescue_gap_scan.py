@@ -2,7 +2,7 @@
 """多日/全日规则盘口缺口扫描 → rescue_queue/pending（R-C，不调 5DF）。
 
 口径：schema/v2_0-live-miss-rescue-rules.md §7（S17+）
-「应采未采」：plan 上每场规则 mid/close（及可选 real）目标已过 T+10min，且
+「应采未采」：plan 上每场规则 mid/close、11:10 初盘档 live|rule_1110（及可选 real）目标已过 T+10min，且
   - capture_state 缺行，或 status=missed / 非成功态；或
   - 副本 odds_snapshot 对应 channel/point 无任一 CORE 书行。
 
@@ -144,14 +144,21 @@ def snapshot_coverage(db: Path) -> dict[tuple[str, str, str], set[str]]:
     return out
 
 
+def snapshot_lookup_key(t: dict) -> tuple:
+    """11:10 档写入的是 point=open，不是 point=rule_1110。"""
+    if rq.is_live_rule_1110(t):
+        return (t.get("match_uid"), "rule", "open")
+    return (t.get("match_uid"), t.get("channel"), t.get("point"))
+
+
 def eligible_target(t: dict, *, include_real: bool) -> bool:
     if t.get("catchup") or t.get("phase") == "pending":
         return False
     var = t.get("phase_variant")
     pt = t.get("point")
     ch = t.get("channel")
-    if var == "rule_1110" or pt == "rule_1110":
-        return False
+    if rq.is_live_rule_1110(t):
+        return True
     if var == "rule" and pt in ("mid", "close") and ch == "rule":
         return True
     if include_real and var == "real" and pt in ("mid", "close", "t8", "t1"):
@@ -177,7 +184,7 @@ def classify_gap(
     entry = st.get(tk) or {}
     status = entry.get("status")
     ch, pt = t.get("channel"), t.get("point")
-    books = cov.get((t["match_uid"], ch, pt), set())
+    books = cov.get(snapshot_lookup_key(t), set())
     has_snap = bool(books & set(CORE_BOOKS))
 
     reasons = []
@@ -214,7 +221,7 @@ def classify_gap(
         # 兼容旧字段名：features_usable 实际表示 recommend_live_ok
         "features_usable": reco_ok,
         "recommend_live_ok": reco_ok,
-        "lane": "R-A" if reco_ok else "R-D",  # R-D=晚补仍写规则格，仅关即时推荐
+        "lane": ("R-O" if rq.is_live_rule_1110(t) else ("R-A" if reco_ok else "R-D")),
         "scenario": "S17",
     }
 

@@ -54,6 +54,7 @@
   规则 mid/close + 开赛后≤3h    → R-A
   规则 mid/close + 开赛后>3h    → R-D（同 as-of 写入；recommend_live_ok=false）
   真实 mid/close                → R-F（内部仍用 R-A/R-B 算法）
+  live|rule_1110 初盘档         → R-O（只读接口 opening 字段，写 point=open）
 ```
 
 ### 2.1 R-A Strict as-of（默认执行器）
@@ -70,6 +71,18 @@
 | **无 tick** | `no_odds`（可升级试 R-B） |
 
 实现：`scripts/asof_backfill_mid_rule.py` / `live_capture.py asof-backfill`。
+
+### 2.1a R-O 11:10 初盘档（opening 字段）
+
+| 项 | 内容 |
+|---|---|
+| **触发** | 漏采的 `live\|rule_1110` 目标（mark_missed / gap-scan 入队后由 worker 消费） |
+| **取值** | 只读 5DF `/fixtures/{id}/odds`（或已保存的同结构 raw）里的 **opening** 字段 |
+| **写入** | `odds_snapshot`：`channel=rule`，`point=open`，`source=5df_live_opening` |
+| **禁止** | 用 closing/当前即时盘或 hist 首跳冒充初盘；已有 `point=open` 行则不再写 |
+| **说明** | 11:10 这一档本身不再作为一种盘口阶段入库，只用于补官方初盘。hist 时间线的赛前分段不能当成已经有初盘。开赛后>3h 时 `recommend_live_ok=false`。无 opening 字段则结案 `no_odds`，不装有。 |
+
+实现：`scripts/live/asof_backfill_opening_1110.py`。
 
 ### 2.2 R-B Near-window（Strict 无 tick 时的窄窗放宽）
 
@@ -243,7 +256,7 @@ heartbeat 可选计数：`rescue_pending`、`rescue_done_today`。
 **已实现（2026-10-09）**
 
 1. `rescue_gap_scan.py`：回溯 N 天（默认 7）扫应采未采 → 幂等入队。  
-2. `rescue_worker.py`：空闲窗消费 pending → R-A / R-D 晚补 / R-F 真实通道 asof；遵守让路窗、11:00–11:20、due 前 15min、日上限。  
+2. `rescue_worker.py`：空闲窗消费 pending → R-A / R-D 晚补 / R-F 真实通道 asof / R-O 初盘 opening 字段；遵守让路窗、11:00–11:20、14:55–15:15、21:55–22:15、due 前 15min、日上限。仓库提供 `deploy/systemd/football-rescue-consume.{service,timer}`（每 15 分钟一轮；未合并前不要装到现网）。  
 3. `rescue_queue.py`：入队 + 消费辅助（排序、禁区、move）。  
 4. 恢复流程：`ensure-daemon` 后先 `gap-scan` 再 `rescue-consume`（见 live README；**不**在 tick 热路径跑）。
 
@@ -285,15 +298,16 @@ heartbeat 可选计数：`rescue_pending`、`rescue_done_today`。
 
 ### 7.1 「应采未采」定义
 
-对竞彩日 D、plan 中每个可入队目标（默认 **规则 mid/close**；`--include-real` 时含真实）：
+对竞彩日 D、plan 中每个可入队目标（默认 **规则 mid/close** 与 **live|rule_1110 初盘档**；`--include-real` 时含真实）：
 
 1. 已过窗口：`now > target_at + 10min`（与 live `WIN_AFTER` 一致）；且  
 2. 满足任一：
    - `state/captured_D.json` **无该 target_key**；或  
    - `status=missed`（或其它非成功态：非 `captured` / `captured_late` / `asof_backfilled` / `no_odds`）；或  
-   - 规则通道下副本 `odds_snapshot` 对应 `(match_uid, channel, point)` **无任一 CORE 书**行（防 state 误标成功）。
+   - 规则 mid/close：副本 `odds_snapshot` 对应 `(match_uid, channel, point)` **无任一 CORE 书**行（防 state 误标成功）。
+   - `live\|rule_1110`：看的是 `point=open`（`source=5df_live_opening`），不是 `point=rule_1110`。
 
-11:10 / pending / catchup 目标**不入**本扫描。
+pending / catchup 目标**不入**本扫描。`live\|rule_1110` **入**本扫描。
 
 ### 7.2 扫描窗与升级
 

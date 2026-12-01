@@ -58,10 +58,10 @@ FAILED = QROOT / "failed"
 SHADOW = QROOT / "shadow"
 QLOG = QROOT / "logs" / "enqueue.jsonl"
 
-# 入队范围：规则 mid/close 与真实通道 actual/t8|t1（执行走 R-F）
-ENQUEUE_POINTS = {("rule", "mid"), ("rule", "close"), ("actual", "t8"), ("actual", "t1")}
-# plan 里 point 可能是 mid/close + phase_variant rule/real
-ENQUEUE_VIA_VARIANT = {("rule", "mid"), ("rule", "close"), ("real", "mid"), ("real", "close")}
+# 入队范围：规则 mid/close、真实通道 actual/t8|t1，以及 11:10 初盘档 live|rule_1110（执行走 R-O，只用 opening 字段）
+ENQUEUE_POINTS = {("rule", "mid"), ("rule", "close"), ("actual", "t8"), ("actual", "t1"), ("rule", "rule_1110")}
+# plan 里 point 可能是 mid/close + phase_variant rule/real，或 point/variant=rule_1110
+ENQUEUE_VIA_VARIANT = {("rule", "mid"), ("rule", "close"), ("real", "mid"), ("real", "close"), ("rule_1110", "rule_1110"), ("rule", "rule_1110")}
 
 
 def now_cn() -> datetime:
@@ -112,6 +112,15 @@ def priority_for(target_at: str | None, kickoff_at: str | None, point: str, chan
     return base
 
 
+def is_live_rule_1110(tgt: dict) -> bool:
+    """竞彩日 11:10 初盘档：只补接口 opening 字段，不写即时盘，也不走 hist as-of。"""
+    if (tgt.get("phase_variant") == "rule_1110" or tgt.get("point") == "rule_1110"
+            or tgt.get("phase") == "live"):
+        return True
+    tk = str(tgt.get("target_key") or "")
+    return tk.endswith("|live|rule_1110") or "|live|rule_1110|" in tk
+
+
 def should_enqueue(tgt: dict) -> bool:
     """是否把该 missed 目标写入 rescue_queue。"""
     if tgt.get("catchup"):
@@ -121,8 +130,8 @@ def should_enqueue(tgt: dict) -> bool:
     ch = tgt.get("channel")
     pt = tgt.get("point")
     var = tgt.get("phase_variant")  # rule / real / rule_1110
-    if var == "rule_1110" or pt == "rule_1110":
-        return False
+    if is_live_rule_1110(tgt):
+        return True
     if (ch, pt) in ENQUEUE_POINTS:
         return True
     # live_capture targets: channel=rule|actual, point=mid|close|t8|t1, phase_variant=rule|real
@@ -146,7 +155,10 @@ def build_item(tgt: dict, *, reason: str = "missed_after_window", scenario: str 
     ch = tgt.get("channel") or "rule"
     pt = tgt.get("point") or "mid"
     var = tgt.get("phase_variant") or ("real" if ch == "actual" else "rule")
-    plan = ["R-C", "R-F" if var == "real" or ch == "actual" else "R-A"]
+    if is_live_rule_1110(tgt):
+        plan = ["R-C", "R-O"]
+    else:
+        plan = ["R-C", "R-F" if var == "real" or ch == "actual" else "R-A"]
     return {
         "schema": "live_rescue_queue_v1",
         "target_key": tgt["target_key"],
@@ -218,7 +230,8 @@ def enqueue_missed(targets: list[dict], *, reason: str = "missed_after_window") 
 # ---- 消费侧辅助（gap_scan / worker 共用）----
 
 SUCCESS_STATUSES = frozenset({
-    "captured", "captured_late", "asof_backfilled", "no_odds", "rescued",
+    "captured", "captured_late", "asof_backfilled", "asof_backfilled_late",
+    "no_odds", "rescued", "live_1110_opening_filled",
 })
 # 开赛后超过此时长：仍 as-of 写入规则格（sim/features 可用），但 recommend_live_ok=false
 RECOMMEND_LIVE_OFF_HOURS_AFTER_KICKOFF = 3.0
