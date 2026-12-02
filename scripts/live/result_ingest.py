@@ -206,6 +206,8 @@ def csl_score(it: dict):
     return None
 
 
+VOID_RESULT_FLAGS = frozenset({"refund", "postponed", "cancelled", "abandoned"})
+
 RED_CARD_CONFLICT_FLAG = "red_card_conflict"
 
 
@@ -555,6 +557,10 @@ def apply(db: str, decisions: list[tuple[dict, dict]], backup_root: Path, batch_
                             "values (?, ?, ?, ?, ?) on conflict(match_id, flag) do update set "
                             "detail_json = excluded.detail_json, last_seen_at = excluded.last_seen_at",
                             (m["id"], f, json.dumps(det, ensure_ascii=False), iso(now), iso(now)))
+                # 取消/推迟/退票/腰斩已定性：解除过截止无比分旗，避免巡检把它们当成还要补比分。
+                if f in VOID_RESULT_FLAGS:
+                    con.execute("update result_ingest_flags set resolved_at = ? where match_id = ? and "
+                                "flag = 'no_result_after_cutoff' and resolved_at is null", (iso(now), m["id"]))
             if inserted_ids:
                 res["market_settle"] = _refresh_market_settle(con, inserted_ids, now)
                 res["xg_queue"] = _enqueue_xg_after_results(con, inserted_ids, now)
