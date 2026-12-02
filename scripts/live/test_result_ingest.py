@@ -140,6 +140,31 @@ def test_apply_flags_and_no_write_when_nothing(tmp_path):
     assert len(rows) == 1 and '"a": 2' in rows[0][1] and rows[0][2] != rows[0][3]
 
 
+
+
+def test_apply_void_flag_resolves_cutoff_without_writing_score(tmp_path):
+    """已定性取消/推迟时，只打特殊旗并解除 no_result_after_cutoff，不写比分。"""
+    db = mkdb(tmp_path)
+    now = dt.datetime(2026, 10, 14, 16, 0, tzinfo=TZ)
+    c = sqlite3.connect(db)
+    R.ensure_schema(c)
+    c.execute(
+        "insert into result_ingest_flags(match_id, flag, detail_json, first_seen_at, last_seen_at) "
+        "values (1, 'no_result_after_cutoff', '{}', ?, ?)",
+        (R.iso(now - dt.timedelta(days=1)), R.iso(now - dt.timedelta(days=1))),
+    )
+    c.commit()
+    c.close()
+    R.apply(db, [({"id": 1}, {"action": "flag", "flags": [("cancelled", {"sporttery": "取消"})]})],
+            tmp_path / "bk", "t", now)
+    c = sqlite3.connect(db)
+    assert c.execute("select count(*) from results where match_id = 1").fetchone() == (0,)
+    flags = {row[0]: row[1] for row in c.execute(
+        "select flag, resolved_at from result_ingest_flags where match_id = 1")}
+    assert flags["cancelled"] is None
+    assert flags["no_result_after_cutoff"] == R.iso(now)
+    c.close()
+
 def test_pending_matches_window(tmp_path):
     db = mkdb(tmp_path)
     c = sqlite3.connect(db)

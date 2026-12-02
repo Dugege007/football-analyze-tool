@@ -128,6 +128,17 @@ def to_record(ev, od, stale_feed, health):
                  "not_for_closing_production": True, "result_missing": True, "jingcai_fields": "null_not_invented",
                  "water_scale": "hk_water_from_decimal", "collected_at": dt.datetime.now(TZ).isoformat(), "uid": f"is_{ev['id']}"}}
 
+def should_mark_done(day_result):
+    """空采或因额度预留跳过的日子不能记入 state.done。"""
+    if not isinstance(day_result, dict):
+        return False
+    if day_result.get("skipped"):
+        return False
+    if not day_result.get("finished"):
+        return False
+    return True
+
+
 def do_day(local_day, health, stale_feed):
     lo = dt.datetime.combine(local_day, dt.time(0), TZ); hi = lo + dt.timedelta(days=1)
     evs = {}
@@ -170,7 +181,14 @@ def main():
         extra = calls - calls_at_fetch
         if reserve_reached(period0, extra, DAILY_LIMIT, RESERVE):
             res.append({"day": d.isoformat(), "skipped": "reserve"}); break
-        r = do_day(d, health, stale_feed); res.append(r)
+        r = do_day(d, health, stale_feed)
+        # /v1/events 目前几乎只保留当天，次日 09:05 拉昨天常得到 finished=0。
+        # 空采不得写入 state.done，否则会被当成成功完成、次日不再重试，巡检也会反复报假成功。
+        if not should_mark_done(r):
+            r = {**r, "not_marked_done": "empty_events" if r.get("finished") == 0 else r.get("skipped")}
+            res.append(r)
+            continue
+        res.append(r)
         state["done"][d.isoformat()] = {**r, "stale": bool(stale_feed), "feed_as_of": health.get("as_of"), "at": dt.datetime.now(TZ).isoformat()}
         json.dump(state, open(STATE, "w"), ensure_ascii=False, indent=1)  # save per day so a timeout keeps progress
     prev = state.get("last_health")
@@ -182,4 +200,6 @@ def main():
     open(RUNS, "a").write(json.dumps(run, ensure_ascii=False) + "\n")
     print(json.dumps(run, ensure_ascii=False, indent=1))
 
-main()
+
+if __name__ == "__main__":
+    main()
