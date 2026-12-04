@@ -87,35 +87,67 @@ def empty_doc(*, source: str = SOURCE_DEFAULT, mode: str = "ok") -> dict[str, An
 
 def load_doc(path: Path | None = None) -> dict[str, Any] | None:
     p = path or status_path()
-    if not p.is_file():
-        return None
+    try:
+        if not p.is_file():
+            return None
+    except PermissionError as exc:
+        raise PermissionError(
+            f"无法读取 {p}：目录权限不允许当前用户进入（目录组应为 football 且组可进入）"
+        ) from exc
     data = json.loads(p.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError("source_outage.json is not an object")
     return data
 
 
+def _football_ids() -> tuple[int, int] | None:
+    """返回 football 用户的 uid/gid；没有该用户则返回 None。"""
+    try:
+        import grp
+        import pwd
+        u = pwd.getpwnam(OWNER_NAME)
+        try:
+            gid = grp.getgrnam(OWNER_NAME).gr_gid
+        except KeyError:
+            gid = u.pw_gid
+        return u.pw_uid, gid
+    except KeyError:
+        return None
+
+
+def ensure_dir_accessible(path: Path) -> None:
+    """目录必须让 football 组成员能进入并写文件。
+
+    现网 /ops/status、/ops/logs 原先是 750 root:root，只 chown 文件不够。
+    以 root 建目录或写文件时，把目录组改为 football 并补上组 rwx；
+    不把目录属主从 root 改走，以免影响同目录里 root 写的巡检快照。
+    """
+    path.mkdir(parents=True, exist_ok=True)
+    if os.geteuid() != 0:
+        return
+    ids = _football_ids()
+    if not ids:
+        return
+    _uid, gid = ids
+    try:
+        st = path.stat()
+        os.chown(path, st.st_uid, gid)
+        os.chmod(path, st.st_mode | 0o070)
+    except OSError:
+        return
+
+
 def _ensure_parent(path: Path) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    ensure_dir_accessible(path.parent)
 
 
 def ensure_owner(path: Path) -> None:
     """若当前是 root 且系统有 football 用户，则把属主改回 football:football。"""
-    try:
-        import pwd
-        import grp
-        u = pwd.getpwnam(OWNER_NAME)
-        try:
-            g = grp.getgrnam(OWNER_NAME)
-            gid = g.gr_gid
-        except KeyError:
-            gid = u.pw_gid
-    except KeyError:
-        return
-    if os.geteuid() != 0:
+    ids = _football_ids()
+    if not ids or os.geteuid() != 0:
         return
     try:
-        os.chown(path, u.pw_uid, gid)
+        os.chown(path, ids[0], ids[1])
     except OSError:
         return
 
