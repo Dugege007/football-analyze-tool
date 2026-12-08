@@ -88,6 +88,7 @@ cp config.example.env .env         # Windows: copy config.example.env .env
 - **研究副本**：采集只写 `V2D3_DB_PATH` 指向的副本库，请复制一份**单独**的文件，不要与 `APP_DB_PATH` 相同；
 - **API Key**：跑实时采集需要 `FIVEDOLLAR_FOOTBALL_API_KEY`；只做健康检查可以先不填；
 - **`DUAL_WRITE_ODDS_ASIAN` 默认 0（关）**，请保持关闭。打开后采集入库脚本会直接拒绝运行。
+- **`PROJECT_RULE_ODDS_FROM_SNAPSHOT` 默认开启**：采集写入 snapshot 后，把平博＋澳门规则盘投影到 `odds_asian`／`odds_euro_home`（只补缺失行）。设为 `0` 即回退为只写 snapshot。说明见 `integrations/5dollar/live-capture.md`。
 - **策略参数（可选）**：只做 API 健康检查和采集不需要。要跑影子预测或 Dixon-Coles 模型时，`cp config/strategy_params.example.json config/strategy_params.json` 后填入你自己验证得到的数值（见 `docs/STRATEGY_PARAMS.md`）。
 
 所有 Python 入口启动时会自动读取仓库根目录的 `.env`（已存在的系统环境变量优先）。`.env` 已被 `.gitignore` 排除，**永远不要提交**。

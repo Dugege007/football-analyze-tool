@@ -54,8 +54,45 @@
 - 归一化：`staging/<竞彩日>.jsonl`（只追加），`staging/<竞彩日>.csv`（汇总时由 JSONL 去重导出）。
 - 清单：`csl/<竞彩日>.json`（含历史快照）、`plan/<竞彩日>.json`；状态：`state/captured_*.json`、`state/ingest_*.json`。
 
+## 规则盘投影（2026-12-08）
+
+`ingest` 在本批成功写入 `odds_snapshot` 的 rule 通道（open／mid／close，含 11:10 补上的初盘）之后，同一事务里把 **平博＋澳门** 投影到 `odds_asian` 与 `odds_euro_home`。
+
+- 只 INSERT 缺失键 `(match_id, book, phase)`，永不 UPDATE 已有行。
+- 亚盘 `handicap = −snapshot.line`（库内正数＝主让，0 仍是 0），水位原样。
+- 欧盘 `home_win／draw_win／away_win` 等于快照三项，原样。来源记 `snapshot_rule_project`。
+- 默认排除占位场（`2026-10-08|四001`、`raw_path` 以 `all/x.json` 结尾、`fixture_id=1`）和 `orientation=unverified`。盘口为空的行也不写入。
+- 投影之后核对本批这些场次：快照里应投影的 rule×phase，规则盘表也要有行。缺了就写 `logs/rule_odds_gaps_<竞彩日>.json`，`ingest` 退出码 1，`live.open_batch`／`live.mid_batch`／`live.close_batch` 记 fail。不能把这批记成成功。
+- `summary` 增加「规则盘齐套」：按竞彩日列出平博／澳门缺的机构与阶段。投影开关打开且存在「快照有、规则盘没有」时，`live.day_summary` 与 `live.rule_odds` 记 fail，`summary` 退出码 1。`stage_marks.check --profile live` 看到这些 fail 就非 0。标记还没写出时（旧进程）不因此失败。
+- **不要**打开 `DUAL_WRITE_ODDS_ASIAN`。那个开关一开，采集会拒绝运行。
+
+### 如何回退
+
+1. 在运行采集的环境把 `PROJECT_RULE_ODDS_FROM_SNAPSHOT=0`（或 `false`／`no`／`off`），重启 `live_capture.py daemon`。之后只写 `odds_snapshot`，不再投影，批次也不再因缺规则盘而失败。日汇总仍列出缺口，但开关关闭时不把汇总判失败。
+2. 未设置或空值都是开启。要恢复投影，删掉这个变量或设为 `1`，再重启 daemon。
+3. 已经投影进去的新行不会自动删。确认要撤掉时，只删来源为 `snapshot_rule_project` 的行（分析师在备份之后执行，本仓库不替正式库跑）：
+
+```sql
+DELETE FROM odds_asian
+ WHERE json_extract(extras_json, '$.source') = 'snapshot_rule_project';
+DELETE FROM odds_euro_home
+ WHERE src = 'snapshot_rule_project';
+```
+
+4. 手工全机构补投影仍可用 `api/scripts/sync_odds_asian_from_snapshot.py` 的 `sync-rule`（现在连欧盘一起只补缺失键）。它默认拒绝写现网，而且仍然要求 `DUAL_WRITE_ODDS_ASIAN=1` 才允许 `--i-know-this-is-production`。日常采集不要走这条，也不要为了它打开双写开关。
+
+### 部署到采集机（124.221.56.38）时
+
+云端只交代码、测试和 PR，不连这台机器，也不改大陆站正式库，也不改个人站。分析师合并后在采集机上：
+
+1. 拉包含本改动的版本，确认进程用的就是这份代码。
+2. 确认环境里 `DUAL_WRITE_ODDS_ASIAN` 不是 1。`PROJECT_RULE_ODDS_FROM_SNAPSHOT` 不设或设为 1。
+3. 重启 live daemon（`ensure-daemon` 或先停掉 `logs/daemon.pid` 再拉起）。不要动个人站 81.70.76.42／duhongbo.com。
+4. 若某竞彩日的 snapshot 已经有平博／澳门 rule 行、规则盘还没有：等该日再次入库会只补缺失键；也可以在备份之后对该日执行一次 `ingest --date <竞彩日>`。这不是扩大 5DF 补数来源。10／11 月那种历史大洞仍用单独的补数兜底，不要靠打开旧双写开关。
+5. 若 `odds_euro_home` 还没有 `draw_win／away_win／src／extras_json`，首次投影会加上这四列（可空，不改旧行）。2026-11-26 研究副本里这几列已经在，同源正式库会跳过加列。
+
 ## 入库（只写 v2d3 副本）
-- 只接受 `…/v2d3/app.db`，现网 `data/app.db` 直接拒绝；`DUAL_WRITE_ODDS_ASIAN` 被打开时也拒绝运行。
+- 只接受 `…/v2d3/app.db`，现网 `data/app.db` 直接拒绝；`DUAL_WRITE_ODDS_ASIAN` 被打开时也拒绝运行。合并后模式除外：副本目标就是正式库时，这条授权路径可以写。投影与入库走同一个库。
 - 有新行要写时，先用 sqlite backup 备份到 `backups/`（保留最近 24 份，外加每天第一份），然后在一个事务里 upsert。键 = `(match_id, book, market, channel, point)`，也就是 场次+公司+市场+phase+variant。内容没变就不写（幂等）。同一个键上已有非 live 来源的行时保留原行，不覆盖，记 `conflict_non_live_row_kept`。
 - 行字段：`source=5df_live`、`water_src=actual`、`recorded_at=fetched_at`、`target_at`、`line` 用 5DF 记法（负数=主让，和现有快照一致，接口层会取反）。`extras_json` 存 `capture=own, odds_source=live, phase, phase_variant, label, fetched_at, target_at, fetch_lag_min, tick_age_rule=live_fetched_at, phase_target=exact_minute, exception_rule, orientation, open_api{…}, raw_path, raw_sha256`。
 - 入库前校验：
