@@ -2,6 +2,7 @@
 """InferSports daily finished-event paging + odds/batch(macau,crown).
 Local day = UTC+8. Marks stale whenever /health is degraded or feed_live false.
 Usage: infersports_daily.py [--days YYYY-MM-DD ...] (default: local yesterday + any undone gap days since 2026-09-15)
+同一目标竞彩日累计满 3 个不同的有效空采日后写入 state.abandoned，不再进入默认缺口；不写入 state.done。
 """
 # --- public repo: paths are env-overridable (see config.example.env) ---
 import os as _rp_os
@@ -54,7 +55,33 @@ TZ = dt.timezone(dt.timedelta(hours=8))
 DAILY_LIMIT = int(os.environ.get("INFERSPORTS_DAILY_LIMIT", "1000"))
 RESERVE = int(os.environ.get("INFERSPORTS_DAILY_RESERVE", "100"))
 GAP_START = dt.date(2026, 9, 15)
+# 用户口径：同一目标竞彩日，实际执行 do_day 且 finished==0，记为一个有效失败；
+# 尝试日取本次任务的北京时间日历日，同一目标日下去重。额度预留跳过（skipped: reserve）
+# 不是有效失败，不计入，也不清掉已有计数。
+# 不同有效失败日累计满该阈值后写入 state.abandoned，默认缺口不再拉取，昨天也不再强行尝试。
+# 不要求这些尝试日在日历上相邻：中间若有预留跳过或任务未跑，已累计的有效失败日仍然保留。
+# 这就是「连续 3 个有效日拉数为空就停试」。停试不写入 state.done。
+# 成功采到仍写 done，并清掉该目标日的 empty_attempts。
+# 环境变量 INFERSPORTS_EMPTY_ABANDON_AFTER 为正整数时覆盖默认阈值。
+EMPTY_ABANDON_AFTER = 3
 calls = 0
+
+def beijing_now():
+    return dt.datetime.now(TZ)
+
+def abandon_threshold():
+    """有效空采停试阈值。未设置或不是正整数时用 EMPTY_ABANDON_AFTER。"""
+    raw = os.environ.get("INFERSPORTS_EMPTY_ABANDON_AFTER", "").strip()
+    if not raw:
+        return EMPTY_ABANDON_AFTER
+    try:
+        value = int(raw)
+    except ValueError:
+        return EMPTY_ABANDON_AFTER
+    return value if value >= 1 else EMPTY_ABANDON_AFTER
+
+def abandon_reason_for(threshold):
+    return f"abandoned_empty_{int(threshold)}_effective_days"
 
 def req(path, body=None):
     global calls
@@ -139,6 +166,117 @@ def should_mark_done(day_result):
     return True
 
 
+def _date_list(values):
+    """保留 ISO 日期字符串，去重后按日期排序。"""
+    found = []
+    if not isinstance(values, list):
+        return found
+    for item in values:
+        if isinstance(item, str) and item not in found:
+            found.append(item)
+    return sorted(found)
+
+
+def note_empty_attempt(state, target_iso, attempt_iso, at_iso):
+    """记下一次 finished==0 的有效失败。满阈值则写入 abandoned，不写 done。
+
+    attempt_iso 是北京时间日历日。同一尝试日只保留一次。预留跳过不得调用本函数。
+    返回要合并进运行结果的字段。
+    """
+    attempts = state.get("empty_attempts")
+    if not isinstance(attempts, dict):
+        attempts = {}
+        state["empty_attempts"] = attempts
+    days = _date_list(attempts.get(target_iso))
+    if attempt_iso not in days:
+        days.append(attempt_iso)
+        days = sorted(days)
+    attempts[target_iso] = days
+    threshold = abandon_threshold()
+    if len(days) >= threshold:
+        reason = abandon_reason_for(threshold)
+        abandoned = state.get("abandoned")
+        if not isinstance(abandoned, dict):
+            abandoned = {}
+            state["abandoned"] = abandoned
+        abandoned[target_iso] = {
+            "reason": reason,
+            "attempt_days": list(days),
+            "at": at_iso,
+        }
+        return {
+            "not_marked_done": reason,
+            "abandoned": True,
+            "abandon_reason": reason,
+            "empty_attempt_days": list(days),
+        }
+    return {
+        "not_marked_done": "empty_events",
+        "empty_attempt_days": list(days),
+        "empty_attempt_count": len(days),
+    }
+
+
+def clear_empty_attempts(state, target_iso):
+    """成功采到后清掉该目标日的空采计数。不改写 abandoned；停试日在拉取前就被跳过。"""
+    attempts = state.get("empty_attempts")
+    if isinstance(attempts, dict):
+        attempts.pop(target_iso, None)
+
+
+def abandoned_record(state, target_iso):
+    abandoned = state.get("abandoned")
+    if not isinstance(abandoned, dict):
+        return None
+    record = abandoned.get(target_iso)
+    return record if isinstance(record, dict) else None
+
+
+def select_default_days(state, yday):
+    """默认拉取日：自 GAP_START 至昨天的未完成缺口，外加昨天。
+
+    昨天沿用改前规则，即使已经写入 done 也仍进入列表，次日早上会再拉一次。
+    已写入 abandoned 的目标日与 done 一样不再进入列表；昨天若已停试，也不再强行尝试。
+    """
+    done = state.get("done") if isinstance(state.get("done"), dict) else {}
+    abandoned = state.get("abandoned") if isinstance(state.get("abandoned"), dict) else {}
+    if yday < GAP_START:
+        return []
+    span = [GAP_START + dt.timedelta(days=i) for i in range((yday - GAP_START).days + 1)]
+    selected = []
+    for day in span:
+        key = day.isoformat()
+        if key in abandoned:
+            continue
+        if day == yday or key not in done:
+            selected.append(day)
+    return selected
+
+
+def load_state():
+    if not os.path.exists(STATE):
+        return {"done": {}}
+    with open(STATE, encoding="utf-8") as fh:
+        state = json.load(fh)
+    if not isinstance(state, dict):
+        return {"done": {}}
+    if not isinstance(state.get("done"), dict):
+        state["done"] = {}
+    return state
+
+
+def save_state(state):
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    with open(STATE, "w", encoding="utf-8") as fh:
+        json.dump(state, fh, ensure_ascii=False, indent=1)
+
+
+def append_run(run):
+    os.makedirs(os.path.dirname(RUNS), exist_ok=True)
+    with open(RUNS, "a", encoding="utf-8") as fh:
+        fh.write(json.dumps(run, ensure_ascii=False) + "\n")
+
+
 def do_day(local_day, health, stale_feed):
     lo = dt.datetime.combine(local_day, dt.time(0), TZ); hi = lo + dt.timedelta(days=1)
     evs = {}
@@ -165,39 +303,58 @@ def do_day(local_day, health, stale_feed):
 def main():
     health = req("/health"); usage = req("/v1/usage")
     stale_feed = health.get("status") != "ok" or not health.get("feed_live") or health.get("as_of_stale")
-    state = json.load(open(STATE)) if os.path.exists(STATE) else {"done": {}}
-    today = dt.datetime.now(TZ).date(); yday = today - dt.timedelta(days=1)
+    state = load_state()
+    now = beijing_now()
+    today = now.date(); yday = today - dt.timedelta(days=1)
+    attempt_iso = today.isoformat()
     if len(sys.argv) > 2 and sys.argv[1] == "--days":
         days = [dt.date.fromisoformat(x) for x in sys.argv[2:]]
     else:
-        days = [GAP_START + dt.timedelta(days=i) for i in range((yday - GAP_START).days + 1)]
-        days = [d for d in days if d == yday or d.isoformat() not in state["done"]]
+        days = select_default_days(state, yday)
     res = []
     used0 = (usage.get("usage") or {}).get("requests", 0)
     calls_at_fetch = calls
     period0, quota_source = period_used(usage, state, today, calls_at_fetch)
-    json.dump(state, open(STATE, "w"), ensure_ascii=False, indent=1)  # keep the local-day usage snapshot even if we later skip
+    save_state(state)  # keep the local-day usage snapshot even if we later skip
     for d in days:
+        key = d.isoformat()
+        # 已停试的日子不再请求。默认列表已经排除；这里再挡一次，避免 --days 或列表回归把额度打空。
+        record = abandoned_record(state, key)
+        if record is not None:
+            reason = record.get("reason") or abandon_reason_for(abandon_threshold())
+            res.append({
+                "day": key,
+                "skipped": "abandoned",
+                "not_marked_done": reason,
+                "abandon_reason": reason,
+            })
+            continue
         extra = calls - calls_at_fetch
         if reserve_reached(period0, extra, DAILY_LIMIT, RESERVE):
-            res.append({"day": d.isoformat(), "skipped": "reserve"}); break
+            res.append({"day": key, "skipped": "reserve"}); break
         r = do_day(d, health, stale_feed)
         # /v1/events 目前几乎只保留当天，次日 09:05 拉昨天常得到 finished=0。
-        # 空采不得写入 state.done，否则会被当成成功完成、次日不再重试，巡检也会反复报假成功。
+        # 空采不得写入 state.done。finished==0 按北京时间日历日去重累计，满阈值写入 abandoned。
+        # 预留跳过在上面就已经结束，不会记成有效失败。
         if not should_mark_done(r):
-            r = {**r, "not_marked_done": "empty_events" if r.get("finished") == 0 else r.get("skipped")}
+            if r.get("finished") == 0 and not r.get("skipped"):
+                r = {**r, **note_empty_attempt(state, key, attempt_iso, now.isoformat())}
+            else:
+                r = {**r, "not_marked_done": "empty_events" if r.get("finished") == 0 else r.get("skipped")}
             res.append(r)
+            save_state(state)  # 空采计数也按日落盘，超时后不丢已累计的有效失败日
             continue
+        clear_empty_attempts(state, key)
         res.append(r)
-        state["done"][d.isoformat()] = {**r, "stale": bool(stale_feed), "feed_as_of": health.get("as_of"), "at": dt.datetime.now(TZ).isoformat()}
-        json.dump(state, open(STATE, "w"), ensure_ascii=False, indent=1)  # save per day so a timeout keeps progress
+        state["done"][key] = {**r, "stale": bool(stale_feed), "feed_as_of": health.get("as_of"), "at": beijing_now().isoformat()}
+        save_state(state)  # save per day so a timeout keeps progress
     prev = state.get("last_health")
     state["last_health"] = {"status": health.get("status"), "feed_live": health.get("feed_live"), "as_of": health.get("as_of"), "as_of_stale": health.get("as_of_stale")}
-    json.dump(state, open(STATE, "w"), ensure_ascii=False, indent=1)
-    run = {"at": dt.datetime.now(TZ).isoformat(), "health": state["last_health"], "prev_health": prev, "stale": bool(stale_feed),
+    save_state(state)
+    run = {"at": beijing_now().isoformat(), "health": state["last_health"], "prev_health": prev, "stale": bool(stale_feed),
            "calls": calls, "usage_before": used0, "period_used_before": period0, "quota_source": quota_source,
            "daily_limit": DAILY_LIMIT, "reserve": RESERVE, "days": res}
-    open(RUNS, "a").write(json.dumps(run, ensure_ascii=False) + "\n")
+    append_run(run)
     print(json.dumps(run, ensure_ascii=False, indent=1))
 
 
