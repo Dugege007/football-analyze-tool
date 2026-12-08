@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """巡检入口：只读阶段完成标记与实时采集心跳，不扫库、不做缺口重扫。
 
+规则盘是否落后 snapshot 不在这里重算。采集把结果写进 live.rule_odds、
+live.day_summary 和 open／mid／close 批次标记；这些标记为 fail 时本入口非 0。
+live.rule_odds 还没有写出时（旧进程）不因此判失败。
+
 用法：
   python3 scripts/stage_marks/check.py
   python3 scripts/stage_marks/check.py --profile live
@@ -37,6 +41,15 @@ from stage_marks.mark import (  # noqa: E402
 HEARTBEAT_DEFAULT = Path("/workspace/odds-data/5dollar/live/logs/heartbeat.json")
 # 进度心跳超过该分钟数视为不新鲜（与 15 分钟唤醒对齐，略放宽）
 HEARTBEAT_FRESH_MINUTES = 12.0
+
+# 这些阶段可以整天都没有（当天没跑到该批）。一旦记了 fail，就不能再当成功。
+RULE_ODDS_WATCH_STAGES = frozenset({
+    "live.open_batch",
+    "live.mid_batch",
+    "live.close_batch",
+    "live.day_summary",
+    "live.rule_odds",
+})
 
 # 遗留状态文件（统一标记缺失时作只读回退，不代替写路径）
 LEGACY = {
@@ -220,6 +233,7 @@ def stages_for_profile(profile: str) -> list[str]:
             "live.mid_batch",
             "live.close_batch",
             "live.day_summary",
+            "live.rule_odds",
             "live.prematch_standings",
         ]
     if profile == "hist":
@@ -248,7 +262,7 @@ def evaluate(profile: str = "all", *, use_legacy: bool = True) -> dict[str, Any]
         fresh_limit = float(meta.get("fresh_minutes", 36 * 60))
         # 各画像硬要求（其余为参考项，过期不拉低 ok）
         if profile == "live":
-            required = stage == "live.tick"
+            required = stage in ("live.tick", "live.rule_odds")
         elif profile == "cn":
             # 有 pending 看 prepare；推送成功看 push。二者都列硬要求，缺一则提示。
             required = stage in ("cn.prepare", "cn.push")
@@ -257,7 +271,9 @@ def evaluate(profile: str = "all", *, use_legacy: bool = True) -> dict[str, Any]
         elif profile == "daily":
             required = stage in ("fc3d.run", "backup.daily")
         elif profile == "all":
-            required = stage in ("live.tick", "hist.scan_gaps", "fc3d.run", "backup.daily")
+            required = stage in (
+                "live.tick", "live.rule_odds", "hist.scan_gaps", "fc3d.run", "backup.daily",
+            )
         else:
             required = stage in meta.get("required_for_profiles", [])
 
@@ -297,6 +313,13 @@ def evaluate(profile: str = "all", *, use_legacy: bool = True) -> dict[str, Any]
         stages_out.append(entry)
         if required and (not fresh or mark.get("status") == "fail"):
             stale_or_fail.append(stage)
+        if (
+            profile in ("live", "all")
+            and stage in RULE_ODDS_WATCH_STAGES
+            and mark.get("status") == "fail"
+            and stage not in stale_or_fail
+        ):
+            stale_or_fail.append(stage)
 
     # live 画像额外要求心跳新鲜
     heartbeat_required = profile in ("live", "all")
@@ -305,6 +328,10 @@ def evaluate(profile: str = "all", *, use_legacy: bool = True) -> dict[str, Any]
     if hb.get("fresh") and "live.tick" in missing:
         missing = [s for s in missing if s != "live.tick"]
         soft_missing.append("live.tick")
+    # 旧采集进程还不会写规则盘标记。缺标记先不判失败；写出 fail 之后才非 0。
+    if "live.rule_odds" in missing:
+        missing = [s for s in missing if s != "live.rule_odds"]
+        soft_missing.append("live.rule_odds")
     ok = True
     if heartbeat_required and not hb.get("fresh"):
         ok = False

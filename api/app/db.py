@@ -72,6 +72,7 @@ MIGRATION_PATHS = [
     SCHEMA_DIR / "v2_1_market_settle.sql",  # 机构赛果表；回填写库见 scripts/backfill_market_settle.py，默认不执行
     SCHEMA_DIR / "v2_0_xg_obs.sql",  # 预期进球观测、BSD 赛事映射和拉取队列；现网补表见 scripts/ensure_xg_obs_schema.py，默认不写
     SCHEMA_DIR / "v2_2_results_red_cards.sql",  # results 追加可空红牌列；已有行保持 NULL，回填见 result_ingest.py red_cards
+    SCHEMA_DIR / "v2_3_odds_euro_1x2.sql",  # odds_euro_home 补平／负／来源；不改旧行数值
 ]
 
 

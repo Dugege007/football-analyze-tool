@@ -32,10 +32,11 @@ JSON，核心字段如下：
 | 阶段名 | 含义 | 谁来写 |
 | --- | --- | --- |
 | `live.tick` | 实时采集完成一轮 tick | `scripts/live/live_capture.py` |
-| `live.open_batch` | 本轮抓到了开盘／11:10 相关目标 | 同上 |
-| `live.mid_batch` | 本轮抓到了中盘目标 | 同上 |
-| `live.close_batch` | 本轮抓到了临盘目标 | 同上 |
-| `live.day_summary` | 某竞彩日 summary 写完 | 同上 |
+| `live.open_batch` | 本轮抓到开盘／11:10。投影打开且初盘缺规则盘，或入库失败，则为 fail | 同上 |
+| `live.mid_batch` | 本轮抓到中盘。投影打开且中盘缺规则盘，或入库失败，则为 fail | 同上 |
+| `live.close_batch` | 本轮抓到临盘。投影打开且临盘缺规则盘，或入库失败，则为 fail | 同上 |
+| `live.day_summary` | 某竞彩日 summary 写完；投影打开且规则盘落后 snapshot 时为 fail | 同上 |
+| `live.rule_odds` | 本轮触达的竞彩日，平博／澳门规则盘是否落后 snapshot | 同上。标记还没写出时巡检不因此失败；写出 fail 后 `--profile live` 非 0 |
 | `live.prematch_standings` | 本轮赛前积分榜快照写完（没有可写场次也算完成） | `scripts/live/live_capture.py` 调用 `scripts/live/prematch_standings.py` |
 | `hist.scan_gaps` | 历史补数扫缺口入队完成 | `odds-data/.../build_fullmatch_queue.py` |
 | `hist.pull` | 历史补数拉数一轮结束 | `odds-data/.../run_fullmatch_queue.py` |
@@ -58,7 +59,7 @@ PYTHONPATH=scripts python3 -m stage_marks.check --profile all --json
 
 画像说明：
 
-- `live`：看心跳是否新鲜，以及 `live.tick` 是否新鲜（批次标记为参考）
+- `live`：看心跳是否新鲜，以及 `live.tick` 是否新鲜。`live.rule_odds` 还没写出时不因此失败；它或开盘／中盘／临盘／日汇总记了 fail（规则盘落后 snapshot，或这批入库失败）时退出码为 1。批次标记平时仍可以没有。
 - `hist`：看 `hist.scan_gaps`（以及 `hist.pull`）
 - `cn`：看 `cn.prepare` / `cn.push`
 - `daily`：看福彩 3D 与每日备份

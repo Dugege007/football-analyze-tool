@@ -87,3 +87,53 @@ def test_check_evaluate_live_uses_marks(tmp_path: Path, monkeypatch):
     assert report["ok"] is True
     tick = next(s for s in report["stages"] if s["stage"] == "live.tick")
     assert tick["fresh"] is True
+    assert "live.rule_odds" in report["soft_missing"]
+
+
+def test_check_fails_when_rule_odds_or_close_batch_failed(tmp_path: Path, monkeypatch):
+    write_stage_mark(
+        "live.tick",
+        status="ok",
+        finished_at=check_mod.iso_cn(),
+        summary={"groups": 1},
+        source="test",
+        root=tmp_path,
+    )
+    write_stage_mark(
+        "live.rule_odds",
+        status="fail",
+        finished_at=check_mod.iso_cn(),
+        summary={"lag_n": 2},
+        source="test",
+        root=tmp_path,
+    )
+    monkeypatch.setenv("STAGE_MARKS_DIR", str(tmp_path))
+    hb_path = tmp_path / "heartbeat.json"
+    hb_path.write_text(
+        json.dumps({"ts": check_mod.iso_cn(), "phase": "tick_done", "pid": 1}, ensure_ascii=False),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(check_mod, "HEARTBEAT_DEFAULT", hb_path)
+    report = check_mod.evaluate("live", use_legacy=False)
+    assert report["ok"] is False
+    assert "live.rule_odds" in report["stale_or_fail"]
+
+    write_stage_mark(
+        "live.rule_odds",
+        status="ok",
+        finished_at=check_mod.iso_cn(),
+        summary={"lag_n": 0},
+        source="test",
+        root=tmp_path,
+    )
+    write_stage_mark(
+        "live.close_batch",
+        status="fail",
+        finished_at=check_mod.iso_cn(),
+        summary={"gap_n": 1},
+        source="test",
+        root=tmp_path,
+    )
+    again = check_mod.evaluate("live", use_legacy=False)
+    assert again["ok"] is False
+    assert "live.close_batch" in again["stale_or_fail"]

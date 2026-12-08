@@ -1,18 +1,22 @@
 #!/usr/bin/env python3
-"""D2：odds_snapshot ↔ odds_asian 副本演练工具（幂等）。
+"""D2：odds_snapshot ↔ 规则盘表副本演练工具（幂等）。
 
 子命令：
   legacy-to-snapshot  旧 odds_asian → odds_snapshot(channel=rule_legacy)；不改 odds_asian
-  sync-rule           rule×asian×{open,mid,close} → odds_asian **仅 INSERT 缺失键**；永不 UPDATE 旧行
+  sync-rule           rule×{asian,euro_1x2}×{open,mid,close} → odds_asian／odds_euro_home
+                      **仅 INSERT 缺失键**；永不 UPDATE 旧行。欧盘三项原样。
   ensure-view         重建 v_odds_asian_rule（仅 open/mid/close）
   rehearse            上述三步 + 对照报告（默认）
+
+日常采集不走本脚本，而走 app.project_rule_odds（只投影平博＋澳门，可关）。
+本脚本仍拒绝在 DUAL_WRITE_ODDS_ASIAN 关闭时写现网库。
 
 注意：必须显式传入 --db 库路径，没有默认值；不传会报错退出。
 
 硬约束：
   - 默认拒绝写入现网 data/app.db（除非 --i-know-this-is-production 且环境 DUAL_WRITE_ODDS_ASIAN=1）
-  - t8/t1 不进 odds_asian；缺 rule.mid → 跳过该 phase 并记 gaps
-  - 只做 asian
+  - t8/t1 不进规则盘；缺 rule.mid → 跳过该 phase 并记 gaps
+  - 亚盘全部机构；欧盘同样只补缺失的三项。日常采集的平博＋澳门过滤不在这里
 
 例：
   .venv/bin/python scripts/sync_odds_asian_from_snapshot.py --db data/v2d2/app.db
@@ -212,75 +216,28 @@ def legacy_to_snapshot(conn: sqlite3.Connection, *, dry_run: bool) -> dict:
 
 
 def sync_rule_to_asian(conn: sqlite3.Connection, *, dry_run: bool) -> dict:
-    """rule snapshot → odds_asian：仅 INSERT 缺失 (match_id,book,phase)。"""
-    snaps = conn.execute(
-        """
-        SELECT match_id, book, point, line, water_home, water_away,
-               water_src, water_censored, recorded_at, target_at, source, extras_json
-        FROM odds_snapshot
-        WHERE market = 'asian' AND channel = 'rule'
-          AND point IN ('open', 'mid', 'close')
-        ORDER BY match_id, book, point
-        """
-    ).fetchall()
+    """rule snapshot → 规则盘表：仅 INSERT 缺失 (match_id,book,phase)。
 
-    # gap 日志：同一 match×book 有任一 open/mid/close 但缺某相
-    present: dict[tuple, set[str]] = {}
-    for s in snaps:
-        present.setdefault((s["match_id"], s["book"]), set()).add(s["point"])
-    gaps = []
-    for (mid, book), pts in sorted(present.items()):
-        missing = [p for p in ("open", "mid", "close") if p not in pts]
-        if missing:
-            gaps.append({"match_id": mid, "book": book, "missing_phases": missing})
+    亚盘取反、欧盘三项原样。范围仍是全部机构（手工演练），不过滤占位与 unverified。
+    日常采集的平博＋澳门过滤在 app.project_rule_odds.apply_live_rule_projection。
+    """
+    from app.project_rule_odds import project_rule_odds
 
-    inserted = 0
-    skipped_existing = 0
-    close_match_ids: list[int] = []
-    for s in snaps:
-        phase = s["point"]
-        ex = conn.execute(
-            "SELECT id, extras_json FROM odds_asian WHERE match_id=? AND book=? AND phase=?",
-            (s["match_id"], s["book"], phase),
-        ).fetchone()
-        if ex:
-            skipped_existing += 1
-            continue
-        extras = {
-            "source": DUAL_SOURCE,
-            "from_channel": "rule",
-            "from_point": phase,
-            "snapshot_recorded_at": s["recorded_at"],
-            "snapshot_target_at": s["target_at"],
-            "snapshot_source": s["source"],
-            "sign_convention": "positive_home_gives",
-        }
-        if dry_run:
-            inserted += 1
-            continue
-        conn.execute(
-            """
-            INSERT INTO odds_asian (
-              match_id, book, phase, handicap, home_water, away_water,
-              water_src, water_censored, extras_json
-            ) VALUES (?,?,?,?,?,?,?,?,?)
-            """,
-            (
-                s["match_id"],
-                s["book"],
-                phase,
-                # 2026-10-08：快照 API 记法(负=主让) → odds_asian 记法(正=主让)；入库前取反
-                (None if s["line"] is None else (0.0 if float(s["line"]) == 0 else -float(s["line"]))),
-                s["water_home"],
-                s["water_away"],
-                s["water_src"],
-                s["water_censored"],
-                json.dumps(extras, ensure_ascii=False),
-            ),
-        )
-        if phase == "close":
-            close_match_ids.append(int(s["match_id"]))
-        inserted += 1
+    projected = project_rule_odds(
+        conn,
+        match_ids=None,
+        books=None,
+        markets=("asian", "euro_1x2"),
+        exclude_unverified=False,
+        exclude_placeholder=False,
+        skip_null_line=False,
+        jingcai_only=False,
+        source_tag=DUAL_SOURCE,
+        extras_style="dual",
+        dry_run=dry_run,
+    )
+    asian = projected["asian"]
+    euro = projected["euro"]
     if not dry_run:
         # 入库前正负号校验（validate_ah_sign）：整批拦截或单场待复核 → 回滚，不入库
         sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -292,6 +249,7 @@ def sync_rule_to_asian(conn: sqlite3.Connection, *, dry_run: bool) -> dict:
                 raise SystemExit(f"validate_ah_sign {ph}: {rep['status']} blocked={rep['blocked']} "
                                  f"review={len(rep['review'])} → 已回滚，未入库")
         # 新写入的亚洲让球盘临盘通过校验后，覆盖重算这些场次。只写当前连接，不打开双写。
+        close_match_ids = list(asian.get("close_match_ids") or [])
         if close_match_ids:
             from app.market_settle import refresh_after_close_writes
             refresh_after_close_writes(
@@ -301,11 +259,14 @@ def sync_rule_to_asian(conn: sqlite3.Connection, *, dry_run: bool) -> dict:
         conn.commit()
     return {
         "action": "sync_rule",
-        "snapshot_rows": len(snaps),
-        "inserted": inserted,
-        "skipped_existing": skipped_existing,
-        "gaps_missing_phase": gaps,
-        "gap_count": len(gaps),
+        "snapshot_rows": asian["snapshot_rows"],
+        "inserted": asian["inserted"],
+        "skipped_existing": asian["skipped_existing"],
+        "gaps_missing_phase": asian["gaps_missing_phase"],
+        "gap_count": asian["gap_count"],
+        "euro_snapshot_rows": euro["snapshot_rows"],
+        "euro_inserted": euro["inserted"],
+        "euro_skipped_existing": euro["skipped_existing"],
         "dry_run": dry_run,
     }
 

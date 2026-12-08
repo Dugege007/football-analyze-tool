@@ -3,6 +3,8 @@
 各抓一次 5DF `/v1/fixtures/{id}/odds`（一次调用拿全澳门/皇冠/威廉/平博/365/马会/竞彩等），落原始 JSON +
 归一化 staging，再写 `odds_snapshot`（先备份、幂等 upsert）。未合并时只写 v2d3 研究副本，拒绝现网 app.db；
 合并后（FORMAL_MERGED）副本目标就是正式库 APP_DB_PATH，这条路径是授权生产写。DUAL_WRITE 不开。
+snapshot 的 rule 通道写入成功后，默认把平博＋澳门投影到 odds_asian／odds_euro_home（只 INSERT 缺失键）。
+环境变量 PROJECT_RULE_ODDS_FROM_SNAPSHOT=0 关闭投影，回退为只写 snapshot。
 
 口径依据：schema/v2_0-odds-phase-terminology.md（末节例外场按竞彩编号 jc_code_ge_2300、即时（11:10））、
 v2_0-n5-poisson-spec-v1.md §7 + 接入细则 5/6（tick_age_rule=live_fetched_at、odds_source=live）、
@@ -1222,13 +1224,29 @@ def ingest(D: str, db: Path = REPLICA_DB, dry_run=False, create_missing_matches:
         if dry_run:
             rep["would_write"] = len(to_write)
             rep["would_retract"] = len(retract)
+            rep["rule_odds"] = {"enabled": None, "ok": True, "skipped": "dry_run", "gaps": []}
             return rep
         if to_write or retract:
             rep["backup"] = str(backup_replica(db))
+        # 欧盘补列单独提交，不放进赔率事务。列已存在则跳过，不改旧行。
+        from app.project_rule_odds import ensure_euro_projection_columns, projection_enabled
+        if projection_enabled():
+            ensure_euro_projection_columns(conn)
+            conn.commit()
         conn.execute("BEGIN")
         undo = []
         # 临盘写入或撤回成功后，用这份清单覆盖重算机构赛果。初盘和中盘由刷新函数自己滤掉。
         settle_writes: list[dict] = []
+        # 本批真正落到 rule×open／mid／close（含 11:10 补初盘）的竞彩场次，投影只看这些场。
+        batch_rule_match_ids: set[int] = set()
+
+        def note_rule_match(row: dict) -> None:
+            if row.get("phase") == "live" or (
+                row.get("channel") == "rule" and row.get("point") in ("open", "mid", "close")
+            ):
+                match_id = row.get("_match_id")
+                if match_id is not None:
+                    batch_rule_match_ids.add(int(match_id))
         if to_write or retract:
             if ensure_kickoff_rev_column(conn):
                 undo.append({"op": "alter_matches_add_kickoff_rev"})
@@ -1257,6 +1275,7 @@ def ingest(D: str, db: Path = REPLICA_DB, dry_run=False, create_missing_matches:
                             "SELECT 1 FROM odds_timeline_seg WHERE match_id=? AND book=? AND market=? AND is_inplay=0"
                             " LIMIT 1", (ov["match_id"], ov["book"], ov["market"])).fetchone()):
                     setst(r, "live_1110_opening_already_present")
+                    note_rule_match(r)
                     continue
                 undo.append({"op": "upsert", "old": None, "key": [ov[k] for k in
                              ("match_id", "book", "market", "channel", "point")]})
@@ -1269,6 +1288,7 @@ def ingest(D: str, db: Path = REPLICA_DB, dry_run=False, create_missing_matches:
                 rep["written"] += 1
                 rep["opening_filled"] = rep.get("opening_filled", 0) + 1
                 setst(r, "live_1110_opening_filled")
+                note_rule_match(r)
                 continue
             target, fetched = parse(r["target_at"]), parse(r["fetched_at"])
             pm = plan_m.get(r["match_uid"])
@@ -1319,10 +1339,12 @@ def ingest(D: str, db: Path = REPLICA_DB, dry_run=False, create_missing_matches:
                                                 vals["point"])).fetchone()
             if old and old["source"] != SOURCE:
                 setst(r, "conflict_non_live_row_kept", existing_source=old["source"])
+                note_rule_match(r)
                 continue
             if old and all(old[k] == v for k, v in vals.items()):
                 rep["unchanged"] += 1
                 setst(r, "ingested")
+                note_rule_match(r)
                 continue
             undo.append({"op": "upsert", "old": dict(old) if old else None, "key": [vals[k] for k in
                          ("match_id", "book", "market", "channel", "point")]})
@@ -1337,6 +1359,7 @@ def ingest(D: str, db: Path = REPLICA_DB, dry_run=False, create_missing_matches:
             })
             rep["written"] += 1
             setst(r, "ingested")
+            note_rule_match(r)
         # 比赛行 kickoff_rev（0.3.20）：有列写 matches.kickoff_rev，extras 也写
         synced = set()
         for r in to_write:
@@ -1346,6 +1369,9 @@ def ingest(D: str, db: Path = REPLICA_DB, dry_run=False, create_missing_matches:
             synced.add(mid)
             sync_match_kickoff_rev(conn, mid, plan_m.get(r["match_uid"]), undo)
         rep["matches_kickoff_rev_synced"] = len(synced)
+        # 规则盘投影在结算刷新之前：临盘亚盘优先读 odds_asian。只 INSERT 缺失键，不打开 DUAL_WRITE。
+        from app.project_rule_odds import apply_live_rule_projection
+        rep["rule_odds"] = apply_live_rule_projection(conn, sorted(batch_rule_match_ids))
         # 亚洲让球盘、大小球、欧盘三项的临盘有写入或撤回时，覆盖重算 market_settle。
         # 只写当前连接。这里不另外打开数据库，也不打开双写。没有临盘变更时不建表。
         from app.market_settle import refresh_after_close_writes
@@ -1366,6 +1392,12 @@ def ingest(D: str, db: Path = REPLICA_DB, dry_run=False, create_missing_matches:
         raise
     finally:
         conn.close()
+    rule_odds = rep.get("rule_odds") or {}
+    if rule_odds.get("ok") is False:
+        try:
+            rule_odds["gap_list"] = _write_rule_odds_gap_list(D, rule_odds)
+        except Exception as exc:
+            rule_odds["gap_list_error"] = str(exc)[:200]
     jdump(ist_p, ist)
     if not dry_run:
         try:
@@ -1373,8 +1405,49 @@ def ingest(D: str, db: Path = REPLICA_DB, dry_run=False, create_missing_matches:
         except (Exception, SystemExit) as e:
             rep["schedule_status_error"] = str(e)[:300]
     health("ingest", jingcai_date=D, written=rep["written"], counts=rep["counts"], backup=rep["backup"],
-           sign=rep["sign_check"]["status"] if rep["sign_check"] else None)
+           sign=rep["sign_check"]["status"] if rep["sign_check"] else None,
+           rule_odds_ok=rule_odds.get("ok"), rule_odds_enabled=rule_odds.get("enabled"),
+           rule_odds_inserted_asian=rule_odds.get("inserted_asian"),
+           rule_odds_inserted_euro=rule_odds.get("inserted_euro"),
+           rule_odds_lag_n=rule_odds.get("lag_n"))
     return rep
+
+
+def _write_rule_odds_gap_list(jingcai_date: str, rule_odds: dict) -> str:
+    """把本批缺规则盘的清单写成 JSON。时间用北京时间。"""
+    D_LOG.mkdir(parents=True, exist_ok=True)
+    path = D_LOG / f"rule_odds_gaps_{jingcai_date}.json"
+    payload = {
+        "generated_at": iso(now_cn()),
+        "tz": "Asia/Shanghai",
+        "jingcai_date": jingcai_date,
+        "lag_n": rule_odds.get("lag_n"),
+        "gaps": rule_odds.get("gaps") or [],
+        "skipped_reasons": rule_odds.get("skipped_reasons") or {},
+    }
+    path.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return str(path)
+
+
+def _rule_batch_mark(phase: str, days: set[str], ingest_by_day: dict, ingest_errors: dict) -> dict:
+    """open／mid／close 批次收尾。投影开关打开且该阶段缺规则盘，或入库失败，则记失败。"""
+    gaps = []
+    errors = []
+    for day in sorted(days):
+        if day in ingest_errors:
+            errors.append({"jingcai_date": day, "error": ingest_errors[day]})
+            continue
+        rule_odds = (ingest_by_day.get(day) or {}).get("rule_odds") or {}
+        if not rule_odds.get("enabled") or rule_odds.get("ok") is not False:
+            continue
+        phase_gaps = [gap for gap in (rule_odds.get("gaps") or []) if gap.get("phase") == phase]
+        if phase_gaps:
+            for gap in phase_gaps:
+                gaps.append({"jingcai_date": day, **gap})
+        elif not rule_odds.get("gaps"):
+            errors.append({"jingcai_date": day, "error": "rule_odds_assert_failed"})
+    status = "fail" if errors or gaps else "ok"
+    return {"status": status, "phase": phase, "gap_n": len(gaps), "gaps": gaps[:80], "ingest_errors": errors}
 
 
 
@@ -1633,6 +1706,81 @@ def rep_prev_written(D: str, capture_id: str) -> bool:
 
 # ----------------------------------------------------------------------------- summary
 
+def _rule_odds_mark_status(report: dict) -> str:
+    """开关打开且规则盘落后 snapshot 时记失败；库打不开记 partial；关开关只列清单。"""
+    if report.get("skipped"):
+        return "partial"
+    if report.get("projection_enabled") and report.get("lag_n"):
+        return "fail"
+    return "ok"
+
+
+def _load_rule_odds_day_report(jingcai_date: str, db: Path | None = None) -> dict:
+    from app.project_rule_odds import rule_odds_day_report
+
+    path = Path(db or REPLICA_DB)
+    empty = {
+        "jingcai_date": jingcai_date,
+        "lag_n": 0,
+        "ok": True,
+        "projection_enabled": None,
+        "missing_by_match": [],
+        "lag": [],
+    }
+    if not path.exists():
+        return {**empty, "skipped": "db_missing"}
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        conn.row_factory = sqlite3.Row
+    except sqlite3.Error as exc:
+        return {**empty, "skipped": "db_error", "error": str(exc)[:200]}
+    try:
+        return rule_odds_day_report(conn, jingcai_date)
+    except sqlite3.Error as exc:
+        return {**empty, "skipped": "db_error", "error": str(exc)[:200]}
+    finally:
+        conn.close()
+
+
+def _rule_odds_md_lines(report: dict) -> list[str]:
+    lines = ["", "## 规则盘齐套（平博／澳门 × open／mid／close）", ""]
+    if report.get("skipped"):
+        lines.append(f"- 未能核对：{report.get('skipped')} {report.get('error') or ''}".rstrip())
+        return lines
+    switch = "开" if report.get("projection_enabled") else "关"
+    lines.append(f"- 投影开关：{switch}（PROJECT_RULE_ODDS_FROM_SNAPSHOT）")
+    lines.append(
+        f"- 落后快照 {report.get('lag_n') or 0}；源快照也没有 {report.get('source_absent_n') or 0}；"
+        f"占位或方向未核实排除 {report.get('excluded_n') or 0}"
+    )
+    if report.get("projection_enabled"):
+        lines.append("- 开关打开时，落后快照记失败，不能把这天当成规则盘已经齐套。")
+    else:
+        lines.append("- 开关关闭：只列清单，日汇总不因此记失败。采集回退为只写 snapshot。")
+    shown = 0
+    items = report.get("missing_by_match") or []
+    for item in items:
+        if shown >= 40:
+            lines.append(f"- …其余 {len(items) - shown} 场见同日 JSON 的 rule_odds_completeness")
+            break
+        bits = []
+        for label, key in (
+            ("落后亚盘", "lag_asian"),
+            ("落后欧盘", "lag_euro"),
+            ("缺亚盘", "absent_asian"),
+            ("缺欧盘", "absent_euro"),
+            ("排除亚盘", "excluded_asian"),
+            ("排除欧盘", "excluded_euro"),
+        ):
+            vals = item.get(key) or []
+            if vals:
+                bits.append(label + " " + "、".join(vals))
+        if bits:
+            lines.append(f"- {item.get('match_uid')}：" + "；".join(bits))
+            shown += 1
+    return lines
+
+
 def summary(D: str) -> dict:
     plan = load_plan(D) or {"targets": [], "matches": [], "missing_mapping": [], "jc_number_gaps": []}
     st = jload(state_path(D), {})
@@ -1687,7 +1835,8 @@ def summary(D: str) -> dict:
            "ingest_status": ist_counts, "missing_mapping": plan["missing_mapping"],
            "jc_number_gaps": plan["jc_number_gaps"],
            "fetch_lag_min": {"min": min(lags), "max": max(lags)} if lags else None,
-           "api_calls_logged_D_and_D+1": calls}
+           "api_calls_logged_D_and_D+1": calls,
+           "rule_odds_completeness": _load_rule_odds_day_report(D)}
     jdump(D_SUM / f"{D}.json", out)
     if rows:  # staging CSV（由 JSONL 去重后导出；qa_flags 用 ; 连接）
         cols = list(rows[0].keys())
@@ -1704,11 +1853,23 @@ def summary(D: str) -> dict:
         cb = out["core_book_coverage"].get(k, {})
         md.append(f"| {k} | {b['targets']} | {b['captured']} | {b['pending']} | {b['missed']} | {b['no_odds']} | {b['error']} | "
                   + " | ".join(str(cb.get(x, 0)) for x in CORE_BOOKS) + " |")
+    rule_report = out["rule_odds_completeness"]
+    md.extend(_rule_odds_md_lines(rule_report))
     (D_SUM / f"{D}.md").write_text("\n".join(md) + "\n", encoding="utf-8")
-    # 汇总文件落盘成功后再打阶段标记
+    rule_status = _rule_odds_mark_status(rule_report)
+    rule_summary = {
+        "jingcai_date": D,
+        "lag_n": rule_report.get("lag_n"),
+        "source_absent_n": rule_report.get("source_absent_n"),
+        "excluded_n": rule_report.get("excluded_n"),
+        "projection_enabled": rule_report.get("projection_enabled"),
+        "skipped": rule_report.get("skipped"),
+        "n_matches": rule_report.get("n_matches"),
+    }
+    # 汇总文件落盘成功后再打阶段标记。规则盘落后 snapshot 时不能记成功。
     _stage_marks_write(
         "live.day_summary",
-        status="ok",
+        status=rule_status,
         summary={
             "jingcai_date": D,
             "n_matches": out.get("n_matches"),
@@ -1718,7 +1879,14 @@ def summary(D: str) -> dict:
                     "missed": v.get("missed"), "pending": v.get("pending")}
                 for k, v in (out.get("targets_by_phase") or {}).items()
             },
+            "rule_odds": rule_summary,
         },
+        refs={"summary_json": str(D_SUM / f"{D}.json")},
+    )
+    _stage_marks_write(
+        "live.rule_odds",
+        status=rule_status,
+        summary=rule_summary,
         refs={"summary_json": str(D_SUM / f"{D}.json")},
     )
     return out
@@ -1778,34 +1946,60 @@ def tick(cl: Client) -> dict:
         except Exception as e:
             health("capture_error", fixture_id=fid, error=str(e)[:300], tb=traceback.format_exc()[-800:])
     touched = sorted({D for (D, _) in groups} | {t["match_uid"].split("|")[0] for t in missed} | set(changed_days))
+    ingest_by_day: dict[str, dict] = {}
+    ingest_errors: dict[str, str] = {}
+    summaries: dict[str, dict] = {}
     for D in touched:
         try:
-            ingest(D)
+            ingest_by_day[D] = ingest(D)
         except SystemExit as e:
+            ingest_errors[D] = str(e)[:300]
             health("ingest_refused", jingcai_date=D, error=str(e))
         except Exception as e:
+            ingest_errors[D] = str(e)[:300]
             health("ingest_error", jingcai_date=D, error=str(e)[:300], tb=traceback.format_exc()[-800:])
-        summary(D)
+        try:
+            summaries[D] = summary(D)
+        except Exception as e:
+            health("summary_error", jingcai_date=D, error=str(e)[:300], tb=traceback.format_exc()[-800:])
     # 赔率窗口先抓完，再按联赛拉赛前积分榜，避免积分榜请求挡住到点的赔率。
     standings_summary = _run_prematch_standings(cl, plans)
-    hb = touch_heartbeat(progress=True, due=len(due), groups=len(groups),
-                         missed_new=len(missed), calls_total=cl.calls, remaining=cl.remaining,
-                         plans={p["jingcai_date"]: p["n_targets"] for p in plans},
-                         phase="tick_done",
-                         prematch_standings=standings_summary.get("status"))
-    if groups or missed or now.minute % 30 == 0:
-        health("tick", **{k: v for k, v in hb.items() if k not in ("ts", "watchdog_ts", "phase", "hb_thread", "sleep_left_s")})
-    # tick 整轮成功后再打标记（含 0 组：表示本轮无到点目标也正常跑完）
-    # 按本轮 groups 内目标的 phase 统计（已走到 capture_group）
     captured_by_phase = {"live": 0, "mid": 0, "close": 0, "pending": 0}
+    phase_days: dict[str, set[str]] = {"live": set(), "mid": set(), "close": set()}
     for (D, fid), ts in groups.items():
         for t in ts:
             ph = t.get("phase") or "other"
+            if ph in phase_days:
+                phase_days[ph].add(D)
             if ph in captured_by_phase:
                 captured_by_phase[ph] += 1
             else:
                 captured_by_phase.setdefault(ph, 0)
                 captured_by_phase[ph] += 1
+    batch_marks: dict[str, dict] = {}
+    if captured_by_phase.get("live"):
+        batch_marks["open"] = _rule_batch_mark("open", phase_days["live"], ingest_by_day, ingest_errors)
+    if captured_by_phase.get("mid"):
+        batch_marks["mid"] = _rule_batch_mark("mid", phase_days["mid"], ingest_by_day, ingest_errors)
+    if captured_by_phase.get("close"):
+        batch_marks["close"] = _rule_batch_mark("close", phase_days["close"], ingest_by_day, ingest_errors)
+    lag_n = 0
+    for day_summary in summaries.values():
+        comp = day_summary.get("rule_odds_completeness") or {}
+        if comp.get("projection_enabled") and comp.get("lag_n"):
+            lag_n += int(comp["lag_n"])
+    batch_fail = any(item.get("status") == "fail" for item in batch_marks.values())
+    rule_odds_ok = not ingest_errors and not batch_fail and lag_n == 0
+    hb = touch_heartbeat(progress=True, due=len(due), groups=len(groups),
+                         missed_new=len(missed), calls_total=cl.calls, remaining=cl.remaining,
+                         plans={p["jingcai_date"]: p["n_targets"] for p in plans},
+                         phase="tick_done",
+                         prematch_standings=standings_summary.get("status"),
+                         rule_odds_ok=rule_odds_ok, rule_odds_lag_n=lag_n)
+    if groups or missed or now.minute % 30 == 0:
+        health("tick", **{k: v for k, v in hb.items() if k not in ("ts", "watchdog_ts", "phase", "hb_thread", "sleep_left_s")})
+    # tick 整轮跑完再打标记（含 0 组：表示本轮无到点目标也正常跑完）。
+    # 规则盘是否齐套另看 live.open/mid/close_batch 与 live.rule_odds，不把整轮 tick 记失败。
     _stage_marks_write(
         "live.tick",
         status="ok",
@@ -1817,6 +2011,8 @@ def tick(cl: Client) -> dict:
             "remaining": cl.remaining,
             "captured_targets_by_phase": captured_by_phase,
             "touched_days": touched,
+            "rule_odds_ok": rule_odds_ok,
+            "rule_odds_lag_n": lag_n,
             "prematch_standings": {
                 "status": standings_summary.get("status"),
                 "eligible": standings_summary.get("eligible"),
@@ -1843,24 +2039,42 @@ def tick(cl: Client) -> dict:
             "errors": standings_summary.get("errors"),
         },
     )
-    if captured_by_phase.get("live"):
+    def _write_batch(stage: str, phase: str, note: str | None = None) -> None:
+        info = batch_marks[phase]
+        gap_lists = []
+        for day in sorted(phase_days[{"open": "live", "mid": "mid", "close": "close"}[phase]]):
+            path = ((ingest_by_day.get(day) or {}).get("rule_odds") or {}).get("gap_list")
+            if path:
+                gap_lists.append(path)
+        summary_body = {
+            "captured_targets": captured_by_phase[{"open": "live", "mid": "mid", "close": "close"}[phase]],
+            "gap_n": info["gap_n"],
+            "gaps": info["gaps"],
+            "ingest_errors": info["ingest_errors"],
+        }
+        if note:
+            summary_body["note"] = note
+        refs = {"gap_lists": gap_lists} if gap_lists else None
+        _stage_marks_write(stage, status=info["status"], summary=summary_body, refs=refs)
+
+    if "open" in batch_marks:
+        _write_batch("live.open_batch", "open", "phase=live（11:10／开盘补初盘相关）")
+    if "mid" in batch_marks:
+        _write_batch("live.mid_batch", "mid")
+    if "close" in batch_marks:
+        _write_batch("live.close_batch", "close")
+    if touched:
         _stage_marks_write(
-            "live.open_batch",
-            status="ok",
-            summary={"captured_targets": captured_by_phase["live"], "note": "phase=live（11:10／开盘补初盘相关）"},
+            "live.rule_odds",
+            status="fail" if not rule_odds_ok else "ok",
+            summary={
+                "lag_n": lag_n,
+                "ingest_error_days": sorted(ingest_errors),
+                "batches": {name: item["status"] for name, item in batch_marks.items()},
+                "touched_days": touched,
+            },
         )
-    if captured_by_phase.get("mid"):
-        _stage_marks_write(
-            "live.mid_batch",
-            status="ok",
-            summary={"captured_targets": captured_by_phase["mid"]},
-        )
-    if captured_by_phase.get("close"):
-        _stage_marks_write(
-            "live.close_batch",
-            status="ok",
-            summary={"captured_targets": captured_by_phase["close"]},
-        )
+    hb["rule_odds_ok"] = rule_odds_ok
     return hb
 
 
@@ -1944,11 +2158,14 @@ def check_config() -> dict:
     _kv = os.environ.get("FIVEDOLLAR_FOOTBALL_API_KEY", "").strip()
     key_set = bool(_kv) and not _kv.startswith("YOUR_")
     dual = os.environ.get("DUAL_WRITE_ODDS_ASIAN", "0").strip().lower() in ("1", "true", "yes", "on")
+    from app.project_rule_odds import projection_enabled
+    project_on = projection_enabled()
     rep = {
         "mode": "check-config (dry-run: no API call, no write)",
         "env_file": {"path": str(_REPO_ROOT / ".env"), "exists": (_REPO_ROOT / ".env").exists()},
         "FIVEDOLLAR_FOOTBALL_API_KEY": "set" if key_set else "missing",
         "DUAL_WRITE_ODDS_ASIAN": dual,
+        "PROJECT_RULE_ODDS_FROM_SNAPSHOT": project_on,
         "api_root": str(API_ROOT),
         "api_import_ok": True,
         "replica_db_V2D3_DB_PATH": {"path": str(REPLICA_DB), "exists": REPLICA_DB.exists()},
@@ -1961,6 +2178,8 @@ def check_config() -> dict:
         hints.append("缺少 FIVEDOLLAR_FOOTBALL_API_KEY：复制 config.example.env 为 .env 并填写自己的 5DF key（见 docs/SENSITIVE.md）")
     if dual:
         hints.append("DUAL_WRITE_ODDS_ASIAN 已打开：采集入库会拒绝运行；公开版默认应为 0")
+    if not project_on:
+        hints.append("PROJECT_RULE_ODDS_FROM_SNAPSHOT 已关闭：只写 odds_snapshot，不投影规则盘。正式采集默认开启；设为 0 可回退")
     if not REPLICA_DB.exists():
         hints.append("V2D3_DB_PATH 指向的副本库不存在：采集可抓取落盘，但 ingest 会跳过；可先把自己的备份 .db 复制一份作为副本")
     if REPLICA_DB.exists() and PROD_DB.exists() and REPLICA_DB.resolve() == PROD_DB:
@@ -2037,12 +2256,22 @@ def main(argv=None) -> int:
             print(t["target_at"][5:16], f"{t['phase']:5s} {t['phase_variant']:9s}", t["match_uid"], t["fixture_id"],
                   (st.get(t["target_key"]) or {}).get("status", "-"))
     elif a.cmd == "summary":
-        print(json.dumps(summary(a.date), ensure_ascii=False, indent=1))
+        rep = summary(a.date)
+        print(json.dumps(rep, ensure_ascii=False, indent=1))
+        comp = rep.get("rule_odds_completeness") or {}
+        if comp.get("projection_enabled") and comp.get("lag_n"):
+            return 1
     elif a.cmd == "ingest":
-        print(json.dumps(ingest(a.date, Path(a.db), a.dry_run, a.create_missing_matches or None),
-                         ensure_ascii=False, indent=1))
+        rep = ingest(a.date, Path(a.db), a.dry_run, a.create_missing_matches or None)
+        print(json.dumps(rep, ensure_ascii=False, indent=1))
+        rule_odds = rep.get("rule_odds") or {}
+        if rule_odds.get("enabled") and rule_odds.get("ok") is False:
+            return 1
     elif a.cmd == "tick":
-        print(json.dumps(tick(Client()), ensure_ascii=False))
+        hb = tick(Client())
+        print(json.dumps(hb, ensure_ascii=False))
+        if hb.get("rule_odds_ok") is False:
+            return 1
     elif a.cmd == "daemon":
         daemon()
     elif a.cmd == "ensure-daemon":
