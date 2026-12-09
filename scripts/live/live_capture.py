@@ -1021,22 +1021,21 @@ def staged_rows(D: str) -> list[dict]:
 
 
 def backup_replica(db: Path) -> Path:
-    D_BAK.mkdir(parents=True, exist_ok=True)
-    out = D_BAK / f"v2d3_app_{now_cn():%Y%m%dT%H%M%S}.db"
-    src = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-    dst = sqlite3.connect(str(out))
-    src.backup(dst)
-    dst.close()
-    src.close()
-    # 轮换：保留最近 24 份 + 每天第一份
-    baks = sorted(D_BAK.glob("v2d3_app_*.db"))
-    firsts = {}
-    for b in baks:
-        firsts.setdefault(b.name[9:17], b)
-    for b in baks[:-24]:
-        if b not in firsts.values():
-            b.unlink()
-    return out
+    # Shared safety copies under /opt/football-data/writer-safety-backups/ (keep 3).
+    # Do not write another full-DB replica under live/backups.
+    import sys
+    _candidates = [
+        Path("/opt/football-data/ops/scripts"),
+        Path(__file__).resolve().parent.parent,  # repo scripts/ from scripts/live/*.py
+        Path(__file__).resolve().parent.parent.parent / "scripts",  # repo scripts/ from api/scripts/*.py
+    ]
+    for _c in _candidates:
+        if (_c / "writer_safety_backup.py").is_file():
+            if str(_c) not in sys.path:
+                sys.path.insert(0, str(_c))
+            break
+    from writer_safety_backup import backup_writer_safety
+    return backup_writer_safety(db, tag="live")
 
 
 def team_ids(conn, name: str | None) -> set[int]:

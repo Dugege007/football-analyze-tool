@@ -71,7 +71,7 @@ LATE_BACKFILL_MAX_AGE_H = 24 * 7
 LATE_BACKFILL_MAX_ATTEMPTS = 1
 LATE_BACKFILL_VOID_FLAGS = frozenset({"refund", "postponed", "cancelled", "abandoned"})
 GAP_SEC = 3.0
-BACKUP_KEEP = 24
+BACKUP_KEEP = 10  # metadata dirs only; full DB copies live in writer-safety-backups
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS result_ingest_log (
@@ -458,6 +458,8 @@ def try_fetch_sporttery(b: str, e: str, out_dir: Path, call_log: Path) -> bool:
 # ----------------------------------------------------------------------------- 写库
 
 def backup(db: str, backup_root: Path, tag: str = "result-ingest") -> str:
+    # Metadata dir stays under backup_root (small pointer/audit files only).
+    # The full DB copy goes to the shared writer-safety directory (keep 3).
     stamp = f"{now_cn():%Y%m%dT%H%M%S}"
     d = backup_root / f"v2d3-before-{tag}-{stamp}"
     n = 1
@@ -465,26 +467,43 @@ def backup(db: str, backup_root: Path, tag: str = "result-ingest") -> str:
         d = backup_root / f"v2d3-before-{tag}-{stamp}{n:02d}"
         n += 1
     d.mkdir(parents=True, exist_ok=False)
-    src = sqlite3.connect(db, timeout=60)
-    dst = sqlite3.connect(str(d / "app.db"))
-    src.backup(dst)
-    dst.close()
-    src.close()
+    import sys
+    _candidates = [
+        Path("/opt/football-data/ops/scripts"),
+        Path(__file__).resolve().parent.parent,  # repo scripts/ from scripts/live/*.py
+        Path(__file__).resolve().parent.parent.parent / "scripts",  # repo scripts/ from api/scripts/*.py
+    ]
+    for _c in _candidates:
+        if (_c / "writer_safety_backup.py").is_file():
+            if str(_c) not in sys.path:
+                sys.path.insert(0, str(_c))
+            break
+    from writer_safety_backup import backup_writer_safety
+    safety = backup_writer_safety(db, tag=tag)
+    (d / "SAFETY_BACKUP.txt").write_text(str(safety) + "\n", encoding="utf-8")
     return str(d)
 
 
 def prune_backups(backup_root: Path, tag: str = "result-ingest", keep: int = BACKUP_KEEP) -> list[str]:
-    """只清理本程序自己的备份目录：保留最近 keep 份，外加每天第一份。"""
+    """清理本程序元数据目录：只留最近 keep 份。完整库副本改走共用 writer-safety 目录。
+
+    若旧目录里还留着整库 app.db，一并删除，不再各自保留一套完整库副本。
+    """
     ds = sorted(p for p in backup_root.glob(f"v2d3-before-{tag}-*") if p.is_dir())
-    firsts = {}
-    for p in ds:
-        firsts.setdefault(p.name.rsplit("-", 1)[-1][:8], p)
-    keepset = set(ds[-keep:]) | set(firsts.values())
     removed = []
     for p in ds:
-        if p not in keepset:
-            shutil.rmtree(p)
-            removed.append(str(p))
+        leftover = p / "app.db"
+        if leftover.exists() and leftover.is_file() and not leftover.is_symlink():
+            leftover.unlink()
+            for side in (Path(str(leftover) + "-journal"), Path(str(leftover) + "-wal"), Path(str(leftover) + "-shm")):
+                if side.exists() and side.is_file() and not side.is_symlink():
+                    side.unlink()
+            removed.append(str(leftover))
+    keep_n = max(1, int(keep))
+    meta = [p for p in ds if p.exists()]
+    for p in meta[:-keep_n] if keep_n < len(meta) else []:
+        shutil.rmtree(p)
+        removed.append(str(p))
     return removed
 
 
