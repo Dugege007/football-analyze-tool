@@ -1229,7 +1229,7 @@ def ingest(D: str, db: Path = REPLICA_DB, dry_run=False, create_missing_matches:
         if to_write or retract:
             rep["backup"] = str(backup_replica(db))
         # 欧盘补列单独提交，不放进赔率事务。列已存在则跳过，不改旧行。
-        from app.project_rule_odds import ensure_euro_projection_columns, projection_enabled
+        from app.project_rule_odds import ensure_euro_projection_columns, projection_enabled, retract_live_asian_mid
         if projection_enabled():
             ensure_euro_projection_columns(conn)
             conn.commit()
@@ -1251,6 +1251,7 @@ def ingest(D: str, db: Path = REPLICA_DB, dry_run=False, create_missing_matches:
             if ensure_kickoff_rev_column(conn):
                 undo.append({"op": "alter_matches_add_kickoff_rev"})
                 rep["added_kickoff_rev_column"] = True
+        retracted_asian_mid = 0
         for r in retract:
             old = conn.execute("SELECT * FROM odds_snapshot WHERE match_id=? AND book=? AND market=? AND channel=? AND point=?"
                                " AND source=?", (r["_match_id"], r["book"], r["market"], r["channel"], r["point"],
@@ -1258,6 +1259,10 @@ def ingest(D: str, db: Path = REPLICA_DB, dry_run=False, create_missing_matches:
             if old:
                 undo.append({"op": "delete", "old": dict(old)})
                 conn.execute("DELETE FROM odds_snapshot WHERE id=?", (old["id"],))
+                projected = retract_live_asian_mid(conn, old)
+                if projected is not None:
+                    undo.append({"op": "delete_odds_asian", "old": dict(projected)})
+                    retracted_asian_mid += 1
                 settle_writes.append({
                     "match_id": r["_match_id"], "market": r["market"], "point": r["point"],
                 })
@@ -1372,6 +1377,7 @@ def ingest(D: str, db: Path = REPLICA_DB, dry_run=False, create_missing_matches:
         # 规则盘投影在结算刷新之前：临盘亚盘优先读 odds_asian。只 INSERT 缺失键，不打开 DUAL_WRITE。
         from app.project_rule_odds import apply_live_rule_projection
         rep["rule_odds"] = apply_live_rule_projection(conn, sorted(batch_rule_match_ids))
+        rep["rule_odds"]["retracted_asian_mid"] = retracted_asian_mid
         # 亚洲让球盘、大小球、欧盘三项的临盘有写入或撤回时，覆盖重算 market_settle。
         # 只写当前连接。这里不另外打开数据库，也不打开双写。没有临盘变更时不建表。
         from app.market_settle import refresh_after_close_writes

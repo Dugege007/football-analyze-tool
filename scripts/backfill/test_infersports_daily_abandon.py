@@ -217,6 +217,54 @@ def test_success_writes_done_and_clears_empty_attempts(monkeypatch, tmp_path):
     assert state["done"][TARGET]["finished"] == 6
 
 
+def test_empty_retry_keeps_daily_files_until_next_success(monkeypatch, tmp_path):
+    clock = Clock(dt.date(2026, 12, 2))
+    _install(monkeypatch, tmp_path, clock, daily.do_day)
+    raw, merged = tmp_path / "raw", tmp_path / "merged"
+    monkeypatch.setattr(daily, "RAW", str(raw))
+    monkeypatch.setattr(daily, "MERGED", str(merged))
+    monkeypatch.setattr(sys, "argv", ["infersports_daily.py", "--days", TARGET])
+    events = []
+
+    def req(path, body=None):
+        if path.startswith("/v1/events?"):
+            return {"data": events}
+        if path == "/v1/odds/batch":
+            return {"data": [{"event_id": i, "odds": {}} for i in body["event_ids"]]}
+        return _fake_req(path, body)
+
+    monkeypatch.setattr(daily, "req", req)
+    files = (raw / TARGET / "events_finished.json", raw / TARGET / "odds_batch.json", merged / f"{TARGET}.json")
+    _run()
+    assert [json.loads(p.read_text()) for p in files] == [
+        {"health": _fake_req("/health"), "events": []}, [], [],
+    ]
+    assert TARGET not in _read_state()["done"]
+
+    event = {"id": 1, "scheduled_at": f"{TARGET}T08:00:00Z", "status": "finished"}
+    events.append(event)
+    _run()
+    done = _read_state()["done"][TARGET]
+    assert done["finished"] == 1
+    saved = [p.read_bytes() for p in files]
+
+    events.clear()
+    clock.day += dt.timedelta(days=1)
+    _run()
+    assert [p.read_bytes() for p in files] == saved
+    assert _read_state()["done"][TARGET] == done
+    assert _read_state()["empty_attempts"][TARGET] == ["2026-12-03"]
+    assert _last_run()["days"][0]["finished"] == 0
+
+    events.append({**event, "id": 2})
+    _run()
+    raw_events, batches, records = [json.loads(p.read_text()) for p in files]
+    assert raw_events["events"] == events
+    assert batches[0]["data"][0]["event_id"] == 2
+    assert records[0]["meta"]["event_id"] == 2
+    assert TARGET not in _read_state()["empty_attempts"]
+
+
 def test_default_days_keep_legacy_yesterday_and_drop_abandoned():
     state = {"done": {"2026-11-02": {"finished": 1}, "2026-12-04": {"finished": 3}}}
     yday = dt.date(2026, 12, 4)

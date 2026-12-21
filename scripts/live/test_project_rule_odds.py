@@ -138,6 +138,81 @@ def test_ingest_projects_new_rows_and_keeps_old(env, monkeypatch):
     conn.close()
 
 
+def _stage_sign_reversal(db):
+    # 初盘、临盘均为 -0.25，中盘为 +0.25。先让中盘投影，临盘到齐后才触发拦截。
+    raw = _odds()
+    for book in raw["data"]["bookmakers"]:
+        book["odds"]["asian_handicap"]["closing"]["line"] = 0.25
+    tlc._stage(tlc._plan(), "2026-10-08|四002|mid|rule", raw,
+               mutate=lambda row: row.__setitem__("raw_path", "all/2026-10-08/2_mid.json"))
+    first = lc.ingest("2026-10-08", db, create_missing_matches=True)
+    assert first["sign_check"]["status"] == "pass"
+    assert first["rule_odds"]["inserted_asian"] == 2
+    _stage_close("all/2026-10-08/2_close.json")
+
+
+def test_retract_mid_removes_only_matching_auto_rows(env, monkeypatch):
+    tmp, db = env
+    monkeypatch.setenv("PROJECT_RULE_ODDS_FROM_SNAPSHOT", "1")
+    _stage_sign_reversal(db)
+    report = lc.ingest("2026-10-08", db)
+    assert report["sign_check"]["status"] == "block"
+    assert report["rule_odds"]["retracted_asian_mid"] == 2
+    conn = sqlite3.connect(db)
+    assert conn.execute(
+        "SELECT count(*) FROM odds_snapshot WHERE market='asian' AND point='mid'"
+    ).fetchone()[0] == 0
+    assert conn.execute("SELECT book, phase FROM odds_asian ORDER BY book").fetchall() == [
+        ("macau", "close"), ("pinnacle", "close"),
+    ]
+    assert conn.execute("SELECT count(*) FROM odds_euro_home WHERE phase='mid'").fetchone()[0] == 2
+    conn.close()
+    log = (tmp / "d_log" / "ingest_undo.jsonl").read_text(encoding="utf-8").splitlines()
+    ops = json.loads(log[-1])["ops"]
+    assert sorted(op["old"]["book"] for op in ops if op["op"] == "delete_odds_asian") == ["macau", "pinnacle"]
+    assert lc.ingest("2026-10-08", db)["rule_odds"]["retracted_asian_mid"] == 0
+
+
+@pytest.mark.parametrize("change", [
+    "extras_json=NULL",
+    "extras_json=json_set(extras_json, '$.source', 'v2_dual_write')",
+    "extras_json=json_set(extras_json, '$.snapshot_id', -1)",
+    "extras_json=json_set(extras_json, '$.note', '人工确认')",
+    "handicap=0.5",
+    "home_water=0.99",
+    "water_censored=1",
+])
+def test_retract_mid_preserves_manual_or_changed_rows(env, monkeypatch, change):
+    _, db = env
+    monkeypatch.setenv("PROJECT_RULE_ODDS_FROM_SNAPSHOT", "1")
+    _stage_sign_reversal(db)
+    conn = sqlite3.connect(db)
+    where = "WHERE book='macau' AND phase='mid'"
+    conn.execute(f"UPDATE odds_asian SET {change} {where}")
+    before = conn.execute(f"SELECT * FROM odds_asian {where}").fetchone()
+    assert before is not None
+    conn.commit()
+    conn.close()
+    report = lc.ingest("2026-10-08", db)
+    assert report["rule_odds"]["retracted_asian_mid"] == 1
+    conn = sqlite3.connect(db)
+    assert conn.execute("SELECT * FROM odds_asian WHERE phase='mid'").fetchall() == [before]
+    conn.close()
+
+
+def test_retract_mid_switch_off_keeps_rule_rows(env, monkeypatch):
+    _, db = env
+    monkeypatch.setenv("PROJECT_RULE_ODDS_FROM_SNAPSHOT", "1")
+    _stage_sign_reversal(db)
+    monkeypatch.setenv("PROJECT_RULE_ODDS_FROM_SNAPSHOT", "0")
+    report = lc.ingest("2026-10-08", db)
+    assert report["sign_check"]["status"] == "block"
+    assert report["rule_odds"]["retracted_asian_mid"] == 0
+    conn = sqlite3.connect(db)
+    assert conn.execute("SELECT count(*) FROM odds_asian WHERE phase='mid'").fetchone()[0] == 2
+    conn.close()
+
+
 def test_switch_off_ingest_does_not_project(env, monkeypatch):
     tmp, db = env
     monkeypatch.setenv("PROJECT_RULE_ODDS_FROM_SNAPSHOT", "0")

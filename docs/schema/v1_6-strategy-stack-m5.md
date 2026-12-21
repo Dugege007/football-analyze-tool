@@ -149,7 +149,7 @@ M4 及以前的旧 run 保留在库，但指纹不同，**不会被 M5 误复用
 ## 6. 已知边界
 - （0.3.6 已修）数据版本 `data_rev` 自动进指纹，见 §8.3。
 - （0.3.6 已修）默认 `below_min=raise`，见 §8.2。
-- （0.3.7 已修）`data_rev` 含本方案 predictions 内容签名，改预测会自动换指纹；results/odds 的改动仍只靠 import_batches（无批次时靠表计数哈希）感知。
+- 0.3.7 的预测签名无法识别同批次内补盘、修分等变化。当前自动版本还核对实际回测输入，见 §8.3。
 
 ## 7. 测试影子方案 `TEST_V3_MIRROR`（保留，不清理）
 
@@ -216,12 +216,13 @@ curl -s -X POST http://127.0.0.1:8787/strategies/compare -H 'Content-Type: appli
 - 测试参数：`params.initial_bankroll`（覆盖本金，进指纹）。
 
 ### 8.3 data_rev（自动数据版本，进指纹；0.3.7 加 predictions 签名）
-- 算法：`data_rev = <base>|<pred_sig>`
+- 单方案自动版本为 `<base>|<pred_sig>|inputs:<摘要>`。按本次请求的范围和结算盘选择，摘要覆盖实际入选的比赛、比分、盘口、水位、特征快照、跳过统计及不可评估记录。补盘改变了实际结算盘，或原地修正比分、盘口时，下次验证会生成新记录。原记录保留，首轮升级后旧版自动缓存需重算一次。
   - `base`：`import_batches` 有行 → `ib:<MAX(id)>`；否则 `h:<sha256("results:cnt:max|odds_asian:cnt:max|matches:cnt:max")[:12]>`。
   - `pred_sig`：**本次 validate 的方案**的 predictions 签名 `p:<行数>:<sha256(按 match_id 排序的 [match_id, direction, stake, settle_book])[:12]>`。
     不含 id / produced_at → 删后重插同内容（seed 脚本）签名不变；**改 MIRROR 不会让 V3 重算**。
-  - `data_rev_source`：`import_batches.max_id+predictions_sig` / `table_counts_hash+predictions_sig` / `explicit`。
-- `params.data_rev` 显式传入仍可覆盖（不再需要手动传）。
+  - 自动 `data_rev_source` 在原有来源及 `+predictions_sig` 后追加 `+inputs`。手动版本沿用 `explicit`。
+- 显式指定澳门临盘仍只取澳门。默认平博优先时，平博缺盘才用澳门。单方案与叠加使用同一请求的水位版本，另开的真实水位对照仍单独计算。叠加的共享资金上限可能使各方案的实际份数不同。
+- 手动指定 `params.data_rev` 会覆盖自动版本。同一版本可继续命中旧单方案缓存，叠加仍读取当前库。该参数不会冻结数据库，常规回测建议省略。
 - 回显：validate 顶层 + summary `data_rev / data_rev_source`；compare 顶层 `data_rev` 为基础版本（无方案签名），各方案完整值见 `items[].summary.data_rev` 与 `stack.data_rev_by_strategy`。
 - 实测（0.3.7）：V3 `ib:3|p:39:<指纹已移除>`，MIRROR `ib:3|p:10:<指纹已移除>`。临时改 1 条 MIRROR 预测 → MIRROR 签名 `p:10:<指纹已移除>`、指纹变；V3 指纹不变 reused；恢复后 MIRROR reused 原 run；重跑 seed 脚本签名不变、reused。
 - 0.3.6 实测（仅 ib）：临时插 import_batches → `ib:5`、指纹变；删除恢复 → reused。

@@ -277,6 +277,18 @@ def append_run(run):
         fh.write(json.dumps(run, ensure_ascii=False) + "\n")
 
 
+def _write_day_json(path, payload, *, empty, indent=None):
+    # 昨天即使已成功也会重拉。空采时只允许新建文件，不能把上次的有效数据清空。
+    try:
+        fh = open(path, "x" if empty else "w")
+    except FileExistsError:
+        if empty:
+            return
+        raise
+    with fh:
+        json.dump(payload, fh, ensure_ascii=False, indent=indent)
+
+
 def do_day(local_day, health, stale_feed):
     lo = dt.datetime.combine(local_day, dt.time(0), TZ); hi = lo + dt.timedelta(days=1)
     evs = {}
@@ -288,14 +300,14 @@ def do_day(local_day, health, stale_feed):
     for i in range(0, len(ids), 20):
         batches.append(req("/v1/odds/batch", {"event_ids": ids[i:i+20], "bookmakers": "macau,crown", "markets": "1x2,asian_handicap,totals"}))
     os.makedirs(f"{RAW}/{local_day}", exist_ok=True); os.makedirs(MERGED, exist_ok=True)
-    json.dump({"health": health, "events": list(evs.values())}, open(f"{RAW}/{local_day}/events_finished.json", "w"), ensure_ascii=False)
-    json.dump(batches, open(f"{RAW}/{local_day}/odds_batch.json", "w"), ensure_ascii=False)
+    _write_day_json(f"{RAW}/{local_day}/events_finished.json", {"health": health, "events": list(evs.values())}, empty=not ids)
+    _write_day_json(f"{RAW}/{local_day}/odds_batch.json", batches, empty=not ids)
     odds = {}
     for b in batches:
         for item in b.get("data", []): odds[item["event_id"]] = item.get("odds")
     recs = [to_record(evs[i], odds.get(i), stale_feed, health) for i in ids]
     recs.sort(key=lambda r: (r["meta"]["scheduled_at"], r["meta"]["event_id"]))
-    json.dump(recs, open(f"{MERGED}/{local_day}.json", "w"), ensure_ascii=False, indent=1)
+    _write_day_json(f"{MERGED}/{local_day}.json", recs, empty=not ids, indent=1)
     usable = sum(1 for r in recs if any((r["odds"]["asian"][b]["close"] or {}).get("handicap") is not None for b in ("macau", "crown")))
     open_q = sum(1 for r in recs if any((r["odds"][m][b]["close"] or {}).get("status") == "open" for m in ("asian", "totals", "euro_1x2") for b in ("macau", "crown")))
     return {"day": local_day.isoformat(), "finished": len(recs), "with_ah_price": usable, "with_open_quote": open_q, "batches": len(batches)}

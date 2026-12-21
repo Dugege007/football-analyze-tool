@@ -58,7 +58,9 @@
 
 `ingest` 在本批成功写入 `odds_snapshot` 的 rule 通道（open／mid／close，含 11:10 补上的初盘）之后，同一事务里把 **平博＋澳门** 投影到 `odds_asian` 与 `odds_euro_home`。
 
-- 只 INSERT 缺失键 `(match_id, book, phase)`，永不 UPDATE 已有行。
+- 正常投影只 INSERT 缺失键 `(match_id, book, phase)`，永不 UPDATE 已有行。
+- 临盘到齐后，正负号校验可能拦下已入库的中盘。投影开启时，撤回 `5df_live` 的规则亚盘中盘快照会在同一事务内撤销其平博或澳门自动投影。只有 `snapshot_rule_project` 的来源记录（含快照编号和时间）、盘口、水位、水位来源与截断标记均与原快照投影完全相同才撤销。保留人工盘、人工改值或加注、其他来源和其他阶段，不扫描历史孤立行。
+- `ingest` 返回的 `rule_odds.retracted_asian_mid` 记录本批撤销的自动投影数。原行保留在 `logs/ingest_undo.jsonl` 的 `delete_odds_asian` 操作中。关闭投影后仅撤回快照，不改规则盘。
 - 亚盘 `handicap = −snapshot.line`（库内正数＝主让，0 仍是 0），水位原样。
 - 欧盘 `home_win／draw_win／away_win` 等于快照三项，原样。来源记 `snapshot_rule_project`。
 - 默认排除占位场（`2026-10-08|四001`、`raw_path` 以 `all/x.json` 结尾、`fixture_id=1`）和 `orientation=unverified`。盘口为空的行也不写入。

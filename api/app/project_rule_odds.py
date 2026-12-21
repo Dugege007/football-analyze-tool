@@ -1,7 +1,8 @@
 """把 odds_snapshot 的规则通道投影到规则盘表。
 
-日常采集在成功写入 snapshot 之后调用本模块：只 INSERT 平博与澳门的缺失键，
-永不 UPDATE 已有行。亚盘 handicap = −snapshot.line（库内正数表示主让），
+正常投影只 INSERT 平博与澳门的缺失键，永不 UPDATE 已有行。
+撤回被拦的中盘快照时，仅同步撤销未经改动的对应自动投影。
+亚盘 handicap = −snapshot.line（库内正数表示主让），
 欧盘主胜／平／负原样。默认排除占位场与 orientation=unverified。
 
 这不是 DUAL_WRITE_ODDS_ASIAN。那个开关必须保持关闭；本模块由
@@ -146,7 +147,7 @@ def _fetch_snapshots(
         return []
     sql = [
         """
-        SELECT s.id AS snap_id, s.match_id, s.book, s.point, s.line,
+        SELECT s.id, s.match_id, s.book, s.point, s.line,
                s.water_home, s.water_away, s.water_src, s.water_censored,
                s.price_home, s.price_draw, s.price_away,
                s.recorded_at, s.target_at, s.source, s.extras_json,
@@ -208,7 +209,7 @@ def _extras_payload(row: sqlite3.Row, *, source_tag: str, extras_style: str, mar
         "source": source_tag,
         "from_channel": "rule",
         "from_point": phase,
-        "snapshot_id": row["snap_id"],
+        "snapshot_id": row["id"],
         "snapshot_recorded_at": row["recorded_at"],
         "snapshot_target_at": row["target_at"],
         "snapshot_source": row["source"],
@@ -216,6 +217,33 @@ def _extras_payload(row: sqlite3.Row, *, source_tag: str, extras_style: str, mar
     if market == "asian":
         payload["sign_convention"] = "positive_home_gives"
     return payload
+
+
+def retract_live_asian_mid(conn: sqlite3.Connection, snapshot: sqlite3.Row) -> sqlite3.Row | None:
+    """在撤回快照的同一事务里，撤销该快照生成且未被改动的中盘，返回原行供撤销日志使用。"""
+    if (not projection_enabled() or snapshot["source"] != "5df_live"
+            or snapshot["market"] != "asian" or snapshot["channel"] != "rule"
+            or snapshot["point"] != "mid" or snapshot["book"] not in RULE_BOOKS
+            or snapshot["line"] is None):
+        return None
+    # 按投影时的原样比对来源、快照 ID、时刻和符号约定。额外的人工附注也要保留。
+    extras = json.dumps(
+        _extras_payload(snapshot, source_tag=SRC_TAG, extras_style="live", market="asian"),
+        ensure_ascii=False,
+    )
+    old = conn.execute(
+        """
+        SELECT * FROM odds_asian
+        WHERE match_id=? AND book=? AND phase='mid' AND extras_json=?
+          AND handicap=? AND home_water IS ? AND away_water IS ?
+          AND water_src IS ? AND water_censored IS ?
+        """,
+        (snapshot["match_id"], snapshot["book"], extras, handicap_from_snapshot_line(snapshot["line"]),
+         snapshot["water_home"], snapshot["water_away"], snapshot["water_src"], snapshot["water_censored"]),
+    ).fetchone()
+    if old is not None:
+        conn.execute("DELETE FROM odds_asian WHERE id=?", (old["id"],))
+    return old
 
 
 def _project_market(

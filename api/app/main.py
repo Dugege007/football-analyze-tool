@@ -2280,6 +2280,18 @@ def _juice_note_for(book: str, settlement_version: str, exclude_censored: bool, 
     )
 
 
+def _settlement_inputs_sig(bets: list[dict[str, Any]], skipped: dict[str, int],
+                           not_evaluable: dict[str, Any]) -> str:
+    """按实际结算盘和比赛顺序逐行计算，避免重新扫描全库或拼接整季快照。"""
+    digest = hashlib.sha256()
+    for bet in bets:
+        # 份数规则和默认水位已进方案/参数指纹，不属于数据版本。
+        row = {k: v for k, v in bet.items() if k not in ("stake_rule", "fallback_juice")}
+        digest.update(_canonical_json(row).encode("utf-8"))
+    digest.update(_canonical_json([skipped, not_evaluable]).encode("utf-8"))
+    return digest.hexdigest()[:24]
+
+
 def _prepare_strategy(
     conn: sqlite3.Connection,
     def_row: sqlite3.Row,
@@ -2312,6 +2324,10 @@ def _prepare_strategy(
         scope=scope, stake_rule=stake_rule, fallback_juice=fallback,
         not_evaluable_out=not_evaluable,
     )
+    # 日常补盘、修分未必会新增导入批次。显式 data_rev 仍由调用方管理。
+    if data_rev_source != "explicit":
+        data_rev += "|inputs:" + _settlement_inputs_sig(bets, skipped, not_evaluable)
+        data_rev_source += "+inputs"
     hit_mode = (cfg.get("extras") or {}).get("ledger_hit_mode")
     if hit_mode:
         for b in bets:
@@ -2790,6 +2806,7 @@ def _compute_stack(
     defs: list[sqlite3.Row],
     body: CompareRequest,
     unified_rule: dict[str, Any] | None,
+    params: dict[str, Any],
 ) -> dict[str, Any]:
     all_bets: list[dict[str, Any]] = []
     rules = None
@@ -2799,7 +2816,7 @@ def _compute_stack(
     ne_by_key: dict[str, Any] = {}
     for d in defs:
         prep = _prepare_strategy(conn, d, scope=body.scope, settle_book=body.settle_book,
-                                 stake_override=unified_rule, params=dict(body.params or {}))
+                                 stake_override=unified_rule, params=params)
         key = d["strategy_key"]
         if key in order:  # 同 key 多版本：用 key@version 区分
             key = f"{d['strategy_key']}@{d['version']}"
@@ -2884,7 +2901,7 @@ def _compute_stack(
         "n_actual_water": summary.get("n_actual_water"),
         "n_fallback_095": summary.get("n_fallback_095"),
         "fallback_rate": summary.get("fallback_rate"),
-        "data_rev": _resolve_data_rev(conn, dict(body.params or {}))[0],
+        "data_rev": _resolve_data_rev(conn, params)[0],
         "data_rev_by_strategy": data_revs,
         "conflict_policy": "same_match_opposite_sides: 各自结算、不对冲、不合并注额；序列点 conflict=true 并列入 conflicts",
         "summary": summary,
@@ -2954,7 +2971,7 @@ def compare_strategies(body: CompareRequest) -> dict:
                 "reused": reused,
             })
 
-        stack = _compute_stack(conn, defs_ok, body, unified_rule) if (body.include_stack and defs_ok) else None
+        stack = _compute_stack(conn, defs_ok, body, unified_rule, params) if (body.include_stack and defs_ok) else None
         out: dict[str, Any] = {
             "scope": body.scope,
             "settle_book": body.settle_book,
@@ -2981,9 +2998,7 @@ def compare_strategies(body: CompareRequest) -> dict:
                 and primary_sv != bt.SETTLEMENT_MACAU_ACTUAL):
             sens_params = dict(params)
             sens_params["settlement_version"] = bt.SETTLEMENT_MACAU_ACTUAL
-            # 临时 body 视图：复用 CompareRequest 字段，只换 params 口径
-            sens_body = body.model_copy(update={"params": sens_params, "settlement_version": bt.SETTLEMENT_MACAU_ACTUAL})
-            sens_stack = _compute_stack(conn, defs_ok, sens_body, unified_rule) if body.include_stack else None
+            sens_stack = _compute_stack(conn, defs_ok, body, unified_rule, sens_params) if body.include_stack else None
             sens_items = []
             for d in defs_ok:
                 prep = _prepare_strategy(
