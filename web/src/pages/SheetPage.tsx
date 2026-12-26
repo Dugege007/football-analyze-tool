@@ -4,7 +4,7 @@
  * 字段名照后端《数据表接口字段约定（第 1 期）》；盘口格子缺字段显示「无法获取」。
  * 基本面 xG 缺字段显示「-」。页面不写解释性文字，说明放在小问号里（web/UI-GUIDELINES.md）。
  */
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Alert, Button, Checkbox, DatePicker, Segmented, Select, Space, Tag, Typography } from 'antd'
 import { ReloadOutlined } from '@ant-design/icons'
@@ -15,7 +15,9 @@ import {
   ColumnApiModule,
   LocaleModule,
   ModuleRegistry,
+  RowApiModule,
   RowStyleModule,
+  ScrollApiModule,
   TooltipModule,
   ValidationModule,
   themeQuartz,
@@ -27,6 +29,7 @@ import { renderJingcaiDateCell, useMatchDateMarks } from '../components/useMatch
 import { DEFAULT_STRATEGY } from '../api/strategies'
 import { useLatestRequest } from '../api/useLatestRequest'
 import { loadRows, type DataMode } from '../sheet2/load'
+import { DailyQuality } from '../sheet2/DailyQualityDrawer'
 import { SHEET_RANGE_PRESETS, clampSheetYmdRange, currentInstantMs, matchingSheetRangePresets, sheetRangePreset, type SheetRangePresetId } from '../sheet2/dateRangePresets'
 import { ALL_SHEET_TABS, BOOK_TABS, buildSheetColumns, CMP_MARKET, OVERVIEW_TABS, type SheetTabId } from '../sheet2/tabColumns'
 import { BOOKS, BOOK_NAME, type Book, type Row } from '../sheet2/types'
@@ -35,7 +38,9 @@ import '../sheet2/sheet2.css'
 ModuleRegistry.registerModules([
   ClientSideRowModelModule,
   CellStyleModule,
+  RowApiModule,
   RowStyleModule,
+  ScrollApiModule,
   ColumnApiModule,
   TooltipModule,
   LocaleModule,
@@ -99,6 +104,15 @@ export default function SheetPage() {
   const { data, loading, error, retry } = useLatestRequest(request)
   const rows = data?.rows ?? []
   const apiBooks = data?.books
+  const grid = useRef<AgGridReact<Row>>(null)
+  const highlighted = useRef<Row | null>(null)
+  const locate = (row: Row) => {
+    const api = grid.current?.api
+    if (!api) return
+    highlighted.current = row
+    api.ensureNodeVisible(row, 'middle')
+    api.redrawRows()
+  }
   const [predBook, setPredBookState] = useState<Book>(() => {
     try {
       const v = localStorage.getItem(LS_BOOK) as Book | null
@@ -211,6 +225,8 @@ export default function SheetPage() {
         <Button icon={<ReloadOutlined />} onClick={retry} loading={loading}>
           刷新
         </Button>
+        <DailyQuality key={`${from}-${to}-${mode}-${data?.asOf ?? ''}`} from={from} to={to}
+          rows={rows} asOf={data?.asOf ?? null} disabled={!data || mode === 'mock'} locate={locate} />
         {mockCount > 0 && <Tag color="purple">模拟数据 {mockCount} 场</Tag>}
       </Space>
 
@@ -252,6 +268,8 @@ export default function SheetPage() {
       {/* 吃掉筛选行以下的剩余高度，底边贴页脚。筛选行变高时这里跟着缩短。 */}
       <div className="sheet2-grid">
         <AgGridReact<Row>
+          ref={grid}
+          getRowClass={(params) => params.data === highlighted.current ? 'dq-highlight' : undefined}
           theme={themeQuartz.withParams({ fontSize: 13, headerFontSize: 13, spacing: 5, rowHeight: 32, headerHeight: 34 })}
           localeText={AG_GRID_LOCALE_CN}
           rowData={rows}

@@ -30,6 +30,7 @@ cookies*.txt
 backups/
 api/data/
 data/
+stage-marks/
 
 # ---- 原始历史缓存 / 采集运行产物 ----
 raw/

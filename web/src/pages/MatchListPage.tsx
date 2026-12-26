@@ -108,6 +108,7 @@ function DailyMessagePreview({ matches }: { matches: MessageMatch[] }) {
 }
 
 export default function MatchListPage() {
+  const [notice, noticeHolder] = message.useMessage()
   const navigate = useNavigate()
   const [date, setDate] = useState<Dayjs>(() => currentJingcaiDate())
   const [scope, setScope] = useState<string>('jingcai')
@@ -249,22 +250,23 @@ export default function MatchListPage() {
   })
   const msgAll = buildDailyMessage(dateText, messageMatches)
   const msgPending = buildDailyMessage(dateText, messageMatches, { onlyNotStarted: true, nowMs: now })
-  const copyText = async (text: string | null, label: string) => {
+  const copyText = async (text: string | null) => {
     if (!text) {
-      message.info(`${label}：没有可以复制的场次。`)
+      notice.info('没有可以复制的场次。')
       return
     }
     try {
       await navigator.clipboard.writeText(text)
-      message.success(`${label}：已复制到剪贴板。`)
+      notice.success('已复制到剪贴板。')
     } catch {
-      message.warning('浏览器不允许写入剪贴板，请手动选中预览里的文字复制。')
+      notice.warning('浏览器不允许写入剪贴板，请手动选中预览里的文字复制。')
     }
   }
 
   return (
-    <Space direction="vertical" size="large" style={{ width: '100%' }}>
+    <Space orientation="vertical" size="large" style={{ width: '100%' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+        {noticeHolder}
         <div>
           <Title level={3} style={{ marginBottom: 4 }}>
             当日赛程
@@ -320,10 +322,10 @@ export default function MatchListPage() {
             ),
             extra: (
               <Space size={8} onClick={(e) => e.stopPropagation()}>
-                <Button size="small" disabled={!msgAll} onClick={() => copyText(msgAll, '复制全部')}>
+                <Button size="small" disabled={!msgAll} onClick={() => copyText(msgAll)}>
                   复制全部
                 </Button>
-                <Button size="small" disabled={!msgPending} onClick={() => copyText(msgPending, '只复制未开赛')}>
+                <Button size="small" disabled={!msgPending} onClick={() => copyText(msgPending)}>
                   只复制未开赛
                 </Button>
               </Space>

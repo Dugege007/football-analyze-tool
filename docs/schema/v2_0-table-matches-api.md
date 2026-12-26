@@ -70,6 +70,7 @@ curl -s 'http://127.0.0.1:8787/table/matches?date_from=2026-06-01&date_to=2026-0
 | `total` / `limit` / `offset` | 按查询范围和原竞彩日计算的场数、分页上限、已跳过的原场数。即使 `total=0` 也请求首页，以显示区间外移入的比赛 |
 | `count` / `next_offset` | 本页展示行数（含改期回显）和下一页的原场偏移。末页为 `null`。旧接口缺少该字段时，按 `offset + limit < total` 翻页，不按累计行数判断 |
 | `daily_check_summary.n_matches` | 本页有核对原因的原场数。只计 `ticket`，每场每个原因各计一次。日报使用相同规则，按相同日期、范围和截止时刻对账 |
+| 单日核对 | `GET /table/daily-quality?date=YYYY-MM-DD&scope=jingcai` 单独读取整天的原场和目标回执。详见[日核对与来源追溯](daily-quality.md) |
 | `items[]` | 每场一行（§4） |
 
 ## 4. 行结构（`format=nested`）

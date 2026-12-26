@@ -3516,6 +3516,24 @@ def build_table(conn: sqlite3.Connection, *, date_from: str | None, date_to: str
     }
 
 
+@router.get("/table/daily-quality", summary="数据表单竞彩日核对（只读）")
+def daily_quality(
+    date: str = Query(..., pattern=r"^\d{4}-\d{2}-\d{2}$"),
+    scope: Literal["jingcai"] = "jingcai",
+    as_of: Optional[str] = Query(None, description="与数据表使用同一截止时刻"),
+) -> dict:
+    from app.daily_quality import build
+
+    conn = connect_ro()
+    try:
+        conn.execute("BEGIN")
+        return build(conn, date, as_of=as_of)
+    except ValueError as exc:
+        raise HTTPException(400, "请检查竞彩日和截止时间") from exc
+    finally:
+        conn.close()
+
+
 @router.get(
     "/table/matches",
     summary="数据表页批量平铺（只读）",

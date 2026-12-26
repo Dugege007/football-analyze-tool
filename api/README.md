@@ -62,6 +62,7 @@ CORS 已对任意 Origin 开放，Vite 开发口可直连或走 `/api` 代理。
 | GET | `/matches/{id}/prediction?strategy=` | 亚盘预测（默认 CFFXDJ_5_V3；旧接口） |
 | GET | `/matches/{id}/predictions?strategy=` | AH + `prediction_legs` 合集 |
 | GET | `/dispatch/pending?window=close\|mid` | 临盘/中盘待发场（近似） |
+| GET | `/table/daily-quality?date=2026-11-07&scope=jingcai` | [数据表单日核对](../docs/schema/daily-quality.md)，只读。可传与数据表同一 `as_of`，缺回执时目标计数为 `null` |
 | GET | `/table/matches?date_from&date_to&scope=jc\|ext\|jingcai\|extra\|all&strategy&include_live=none\|all&format=nested\|flat` | 0.3.19 数据表页批量平铺（只读；见 `v2_0-table-matches-api.md`） |
 
 `{id}` 可用 `match_uid` 或内部数字 id。

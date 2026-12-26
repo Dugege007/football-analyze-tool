@@ -12,14 +12,18 @@ export function useLatestRequest<T>(request: Request<T>) {
   useEffect(() => {
     const controller = new AbortController()
     const { signal } = controller
-    request(signal).then(
-      (data) => {
+    // 同一轮渲染中已被清理的请求无需发出，包含开发模式下的首次挂载检查。
+    async function load() {
+      await Promise.resolve()
+      if (signal.aborted) return
+      try {
+        const data = await request(signal)
         if (!signal.aborted) setResult({ request, attempt, data })
-      },
-      (err: unknown) => {
+      } catch (err: unknown) {
         if (!signal.aborted) setResult({ request, attempt, error: err instanceof Error ? err.message : String(err) })
-      },
-    )
+      }
+    }
+    void load()
     return () => controller.abort()
   }, [request, attempt])
 

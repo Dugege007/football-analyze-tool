@@ -234,6 +234,7 @@ npm run dev
 
 | 主题 | 文档 |
 |---|---|
+| 数据表日核对与只读盘口审计 | [按原场、采集目标和盘口格分别核对](docs/schema/daily-quality.md) |
 | 盘口阶段术语（初/中/临、规则/真实） | `docs/schema/v2_0-odds-phase-terminology.md` |
 | 漏点补救规则 | `docs/schema/v2_0-live-miss-rescue-rules.md` |
 | as-of 补中盘 | `docs/schema/v2_0-mid-rule-asof-backfill.md` |

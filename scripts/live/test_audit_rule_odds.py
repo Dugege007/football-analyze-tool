@@ -160,3 +160,12 @@ def test_existing_reference_to_other_snapshot_and_actual_without_plan(tmp_path, 
     actual = [r for r in result["rows"] if r["point"] == "t1"]
     assert sorted(r["reason"] for r in actual) == ["ok"] + ["target_unknown"] * 3
     assert all("rule_id" not in r for r in actual)
+
+
+def test_malformed_legacy_line_requires_review(tmp_path, monkeypatch):
+    path, live = sample_tree(tmp_path, monkeypatch)
+    with closing(sqlite3.connect(path)) as c:
+        c.execute("UPDATE odds_snapshot SET line='unknown' WHERE match_id=1 AND market='asian'")
+        c.commit()
+    report = cli.audit(path, live, DAY, NOW)
+    assert any(r["match_id"] == 1 and r["reason"] == "source_unknown" for r in report["rows"])

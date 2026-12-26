@@ -274,6 +274,7 @@ export async function loadApi(dateFrom: string, dateTo: string, strategy: string
   let books: string[] | null = null
   let asOf: string | null = null
   let legacy = false
+  let total: number | undefined
   let offset = 0
   for (;;) {
     const q = new URLSearchParams({ date_from: dateFrom, date_to: dateTo, scope: 'jingcai', strategy, include_live: 'none', limit: '200', offset: String(offset) })
@@ -287,15 +288,22 @@ export async function loadApi(dateFrom: string, dateTo: string, strategy: string
     if (!res.ok) throw new Error(`批量接口返回错误（HTTP ${res.status}）`)
     const body = (await res.json()) as {
       items?: Raw[]; total?: number; limit?: number; next_offset?: number | null; books?: string[]
-      date_from?: string; date_to?: string; as_of?: string
+      date_from?: string; date_to?: string; as_of?: string; offset?: number; scope?: string
     }
     signal?.throwIfAborted()
     if ((body.date_from && body.date_from !== dateFrom) || (body.date_to && body.date_to !== dateTo)) {
       throw new Error('返回的比赛与所选日期不符，请刷新。')
     }
+    if ((body.scope && body.scope !== 'jingcai' && body.scope !== 'jc') ||
+        (body.offset !== undefined && body.offset !== offset) ||
+        (asOf && body.as_of && Date.parse(body.as_of) !== Date.parse(asOf)) ||
+        (total !== undefined && body.total !== undefined && body.total !== total)) {
+      throw new Error('比赛分页范围或场数已变化，请刷新。')
+    }
     if (offset === 0) {
       books = Array.isArray(body.books) ? body.books : null
       asOf = body.as_of ?? null
+      total = body.total
       legacy = body.next_offset === undefined
     }
     if (!Array.isArray(body.items)) throw new Error('批量接口响应缺少 items')
@@ -312,6 +320,9 @@ export async function loadApi(dateFrom: string, dateTo: string, strategy: string
     offset = next
   }
   const rows = [...byId.values()]
+  if (total !== undefined && rows.filter((r) => r.match.listing_role !== 'kickoff').length !== total) {
+    throw new Error('分页返回的原场数与合计不符，请刷新。')
+  }
   if (legacy && offset > 0) restoreLegacyOrder(rows)
   rows.sort((a, b) => compare(listDay(a), listDay(b)) || (a.match.list_seq ?? 0) - (b.match.list_seq ?? 0) || compare(rowKey(a), rowKey(b)))
   return { rows, books, asOf }

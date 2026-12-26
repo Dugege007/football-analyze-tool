@@ -1,5 +1,7 @@
 """固定应答走 tick、采集状态、临时库入库、批次标记和巡检。"""
 import json
+import sqlite3
+from contextlib import closing
 from datetime import datetime
 
 import pytest
@@ -83,6 +85,35 @@ def test_error_retry_and_empty_poll(poll):
     _, stages = run([])
     assert stages["live.tick"]["summary"]["due"] == 0
     assert stages["live.mid_batch"]["summary"] == batch
+
+
+def test_daily_quality_reads_writer_receipts_after_timeout_and_retry(poll, env):
+    from app.daily_quality import build
+
+    plan, run = poll
+    folder, db = env
+    with closing(sqlite3.connect(db)) as c:
+        for t in plan["targets"]:
+            c.execute("INSERT INTO matches(match_uid,jingcai_date,home_team,away_team,kickoff_at)"
+                      " VALUES(?,?,?,?,?)", (t["match_uid"], DAY, "主队", "客队", t["kickoff_at"]))
+        c.commit()
+
+    def report():
+        with closing(sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)) as c:
+            return build(c, DAY, now=NOW, root=folder / "marks")
+
+    run([(200, fixtures._sample_odds()), TimeoutError()])
+    first = report()
+    assert first["sources"]["targets"]["status"] == "reported"
+    assert first["metrics"]["due_targets"] == 2
+    assert first["metrics"]["unavailable_targets"] == 1
+    group, = [r for r in first["reasons"] if r["code"] == "capture_error"]
+    assert group["items"][0]["target_key"] == plan["targets"][1]["target_key"]
+    run([(200, fixtures._sample_odds())])
+    second = report()
+    assert second["metrics"]["unavailable_targets"] == 0
+    assert second["metrics"]["due_targets"] == 2
+    assert not any(r["code"] == "capture_error" for r in second["reasons"])
 
 
 @pytest.mark.parametrize("rescued", ["asof_backfilled", "asof_backfilled_late", "rescued", "live_1110_opening_filled"])

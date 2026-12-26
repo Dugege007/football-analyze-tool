@@ -9,7 +9,7 @@ from stage_marks.mark import marks_root, read_stage_mark, write_stage_mark
 PHASES = {"live": "open", "mid": "mid", "close": "close"}
 STORED = {"ingested", "live_1110_opening_filled", "live_1110_opening_already_present"}
 RECOVERED = {"asof_backfilled", "asof_backfilled_late", "rescued", "live_1110_opening_filled"}
-FIELDS = ("target_key", "match_uid", "phase", "phase_variant", "channel", "point", "target_at")
+FIELDS = ("target_key", "match_uid", "phase", "phase_variant", "channel", "point", "target_at", "catchup")
 
 
 def _receipt(t, day, entry, ingest, error, refused, previous, now):

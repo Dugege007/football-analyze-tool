@@ -28,10 +28,19 @@ def main() -> int:
     ap.add_argument("--scope", default="all")
     ap.add_argument("--as-of", default=None)
     ap.add_argument("--json", default=None)
+    ap.add_argument("--quality", action="store_true", help="单竞彩日摘要与可追溯原因")
+    ap.add_argument("--stage-marks-dir", type=Path, help="与副本库配套的阶段标记根目录")
     a = ap.parse_args()
-    conn = sqlite3.connect(f"file:{a.db}?mode=ro", uri=True)
+    if a.quality and (a.date_from != a.date_to or a.scope not in ("jc", "jingcai")):
+        ap.error("--quality 请指定同一竞彩日及 --scope jingcai")
+    conn = sqlite3.connect(Path(a.db).resolve().as_uri() + "?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     try:
+        if a.quality:
+            from app.daily_quality import build
+
+            conn.execute("BEGIN")
+            return emit(build(conn, a.date_from, as_of=a.as_of, root=a.stage_marks_dir), a.json)
         out = tm.build_table(conn, date_from=a.date_from, date_to=a.date_to, scope=a.scope, strategy="none",
                              channel="rule", include_live="none", settlement_version=None, as_of=a.as_of,
                              baseline_window_days=None, baseline_min_n=5, limit=-1, offset=0)
@@ -51,9 +60,13 @@ def main() -> int:
          "own_captured_at": (e.get("alt") or {}).get("captured_at"),
          "own_fetch_lag_min": (e.get("alt") or {}).get("fetch_lag_min"), "alt": e.get("alt")}
         for it in items for e in it["live"] if e.get("own_capture_out_of_window")]
+    return emit(summ, a.json)
+
+
+def emit(summ, output):
     txt = json.dumps(summ, ensure_ascii=False, indent=1)
-    if a.json:
-        Path(a.json).write_text(txt, encoding="utf-8")
+    if output:
+        Path(output).write_text(txt, encoding="utf-8")
     print(txt)
     return 0
 

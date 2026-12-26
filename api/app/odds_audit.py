@@ -1,6 +1,7 @@
 """逐格核对当日快照与规则盘。只读，不借用会建列或补写的投影入口。"""
 from __future__ import annotations
 
+import math
 import sqlite3
 from collections import Counter
 from datetime import datetime, timedelta, timezone
@@ -74,6 +75,8 @@ def _compare(rule, snap, market, item):
         item["differences"] = mismatched
         return "source_mismatch"
     if market == "asian":
+        if snap["line"] is not None and not isinstance(snap["line"], (float, int)):
+            return "source_unknown"
         values = {"handicap": rules.handicap_from_snapshot_line(snap["line"]),
                   "home_water": snap["water_home"], "away_water": snap["water_away"],
                   "water_src": snap["water_src"], "water_censored": snap["water_censored"]}
@@ -85,6 +88,13 @@ def _compare(rule, snap, market, item):
     changed = [key for key, value in values.items() if rule[key] != value]
     if changed:
         item["differences"] = changed
+        # 只提供可直接核实的数值，不透传来源文本或可能包含人工说明的字段。
+        item["values"] = [
+            {"field": key, "expected": values[key], "current": rule[key]}
+            for key in changed if key != "water_src" and all(
+                v is None or (isinstance(v, (int, float)) and math.isfinite(v))
+                for v in (values[key], rule[key]))
+        ]
         return "value_mismatch"
     return "ok"
 

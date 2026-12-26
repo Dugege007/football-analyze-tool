@@ -433,6 +433,19 @@ function oddsGroup(book: Book, market: Market, phase: Phase, first: boolean): Co
  * 只有该格 cell_status 为 unavailable 或 insufficient 时显示「无法获取」。
  * 状态为 ok 时优先显示 display_text；没有短文案才按接口已给的 side、line、odds 格式化。
  */
+export function renderBookResult(row: Row | undefined, book: Book, market: Market) {
+  if (voidOf(row)) return <VoidText r={row} />
+  if (!row || !finished(row)) return '-'
+  const view = bookMarketResultView(row.result?.by_book, book, market)
+  if (view.kind === 'dash') return '-'
+  if (view.kind === 'status') return <StatusText st={view.status} reason={view.reason} reasonZh={view.reasonZh} />
+  if (view.tone === 'orange') return <span className="t-orange">{view.text}</span>
+  if (view.tone === 'blue') return <span className="t-blue">{view.text}</span>
+  if (view.tone === 'red') return <span className="t-red">{view.text}</span>
+  if (view.tone === 'green') return <span className="t-green">{view.text}</span>
+  return view.text
+}
+
 function resultCol(book: Book, market: Market, first: boolean): ColDef<Row> {
   const label = market === 'ah' ? '亚盘赛果' : market === 'ou' ? '大小赛果' : '欧盘赛果'
   return {
@@ -441,19 +454,7 @@ function resultCol(book: Book, market: Market, first: boolean): ColDef<Row> {
     width: w(`res.${market}`),
     headerClass: ['al-hdr', alignClass(`res.${market}`), first ? SEC : ''].join(' '),
     cellClass: [alignClass(`res.${market}`), first ? SEC : ''].join(' '),
-    cellRenderer: (p: P) => {
-      const r = p.data
-      if (voidOf(r)) return <VoidText r={r} />
-      if (!r || !finished(r)) return '-'
-      const view = bookMarketResultView(r.result?.by_book, book, market)
-      if (view.kind === 'dash') return '-'
-      if (view.kind === 'status') return <StatusText st={view.status} reason={view.reason} reasonZh={view.reasonZh} />
-      if (view.tone === 'orange') return <span className="t-orange">{view.text}</span>
-      if (view.tone === 'blue') return <span className="t-blue">{view.text}</span>
-      if (view.tone === 'red') return <span className="t-red">{view.text}</span>
-      if (view.tone === 'green') return <span className="t-green">{view.text}</span>
-      return view.text
-    },
+    cellRenderer: (p: P) => renderBookResult(p.data, book, market),
   }
 }
 
@@ -706,7 +707,7 @@ export function predCols(book: Book, blocks: PredBlock[]): ColGroupDef<Row> {
             {SETTLE_TEXT[s.code]}
             {s.fallback_book && (
               <Tooltip title={`实际按${BOOK_NAME[s.settled_with as Book] ?? s.settled_with}临盘结算`}>
-                <Tag className="fallback-tag" bordered={false}>
+                <Tag className="fallback-tag" variant="filled">
                   {BOOK_NAME[s.settled_with as Book] ?? s.settled_with}
                 </Tag>
               </Tooltip>
