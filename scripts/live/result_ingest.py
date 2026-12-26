@@ -206,7 +206,7 @@ def csl_score(it: dict):
     return None
 
 
-VOID_RESULT_FLAGS = frozenset({"refund", "postponed", "cancelled", "abandoned"})
+VOID_RESULT_FLAGS = LATE_BACKFILL_VOID_FLAGS
 
 RED_CARD_CONFLICT_FLAG = "red_card_conflict"
 
@@ -492,6 +492,16 @@ def ensure_schema(con: sqlite3.Connection):
     con.executescript(SCHEMA)
 
 
+def _active_flag_ids(con: sqlite3.Connection, flags: frozenset[str]) -> set[int]:
+    """旧库可能尚未创建标记表。筛选和写入前复核使用同一组生效标记。"""
+    if not con.execute("select 1 from sqlite_master where name='result_ingest_flags'").fetchone():
+        return set()
+    placeholders = ",".join("?" for _ in flags)
+    return {int(r[0]) for r in con.execute(
+        f"select distinct match_id from result_ingest_flags where resolved_at is null and flag in ({placeholders})",
+        tuple(flags))}
+
+
 def pending_matches(con: sqlite3.Connection, now: dt.datetime, since: str | None, backfill: bool):
     q = ("select m.id, m.jingcai_date, m.jc_id, m.kickoff_at, m.scope, m.home_team, m.away_team "
          "from matches m left join results r on r.match_id = m.id where r.match_id is null and m.kickoff_at is not null")
@@ -499,8 +509,11 @@ def pending_matches(con: sqlite3.Connection, now: dt.datetime, since: str | None
     if since:
         q += " and m.kickoff_at >= ?"
         args.append(since)
+    excluded = late_backfill_open_void_ids(con) if backfill else set()
     out = []
     for row in con.execute(q, args):
+        if row[0] in excluded:
+            continue
         ko = dt.datetime.fromisoformat(row[3])
         age = now - ko
         if age < dt.timedelta(hours=MAIN_PULL_H):
@@ -552,10 +565,22 @@ def apply(db: str, decisions: list[tuple[dict, dict]], backup_root: Path, batch_
                                  _s(d.get("fd_score")), json.dumps(d.get("detail") or {}, ensure_ascii=False), bid, iso(now)))
                     con.execute("update result_ingest_flags set resolved_at = ? where match_id = ? and "
                                 "flag = 'no_result_after_cutoff' and resolved_at is null", (iso(now), m["id"]))
+            # 候选查询与写库之间可能补入了赛果或特殊标记。持有写事务后再次检查。
+            blocked = {m["id"] for m, f, _ in flags if f in VOID_RESULT_FLAGS}
+            if any(f == "no_result_after_cutoff" for _, f, _ in flags):
+                blocked.update(_active_flag_ids(con, VOID_RESULT_FLAGS | {"no_result_after_cutoff"}))
             for m, f, det in flags:
+                if f == "no_result_after_cutoff":
+                    if m["id"] in blocked or con.execute(
+                        "select 1 from results where match_id=?", (m["id"],)
+                    ).fetchone():
+                        res["flagged"] -= 1
+                        continue
+                    blocked.add(m["id"])
                 con.execute("insert into result_ingest_flags(match_id, flag, detail_json, first_seen_at, last_seen_at) "
                             "values (?, ?, ?, ?, ?) on conflict(match_id, flag) do update set "
-                            "detail_json = excluded.detail_json, last_seen_at = excluded.last_seen_at",
+                            "detail_json = excluded.detail_json, last_seen_at = excluded.last_seen_at, "
+                            "resolved_at = case when excluded.flag = 'no_result_after_cutoff' then null else resolved_at end",
                             (m["id"], f, json.dumps(det, ensure_ascii=False), iso(now), iso(now)))
                 # 取消/推迟/退票/腰斩已定性：解除过截止无比分旗，避免巡检把它们当成还要补比分。
                 if f in VOID_RESULT_FLAGS:
@@ -689,10 +714,11 @@ def tick(args, st: State, cl: FiveDF | None, now: dt.datetime, log) -> dict:
                 f"{_s(d.get('score'))} {[f for f, _ in d.get('flags', [])]}")
     if expired:
         r = apply(db, [(m, {"action": "flag", "flags": [("no_result_after_cutoff", {"kickoff_at": m["kickoff_at"]})]})
-                       for m in expired if not st.d.setdefault("cutoff_flagged", {}).get(str(m["id"]))],
+                       for m in expired],
                   Path(args.backup_root), "result-ingest-scheduler cutoff flags", now)
+        out["flagged"] += r["flagged"]
         for m in expired:
-            st.d["cutoff_flagged"][str(m["id"])] = iso(now)
+            st.d.setdefault("cutoff_flagged", {})[str(m["id"])] = iso(now)
         if r["backup"]:
             prune_backups(Path(args.backup_root))
     try:
@@ -713,8 +739,11 @@ def cutoff_expired(con, now, since):
     """已过开赛 +6h、仍没有赛果的场次（挂日核对队列）。只看最近 2 天内截止的，避免把历史缺口反复标。"""
     q = ("select m.id, m.jingcai_date, m.jc_id, m.kickoff_at, m.scope, m.home_team, m.away_team from matches m "
          "left join results r on r.match_id = m.id where r.match_id is null and m.kickoff_at is not null")
+    excluded = _active_flag_ids(con, VOID_RESULT_FLAGS | {"no_result_after_cutoff"})
     out = []
     for row in con.execute(q):
+        if row[0] in excluded:
+            continue
         ko = dt.datetime.fromisoformat(row[3])
         if dt.timedelta(hours=CUTOFF_H) < now - ko <= dt.timedelta(hours=CUTOFF_H + 48) and (not since or row[3] >= since):
             out.append(dict(zip(("id", "jingcai_date", "jc_id", "kickoff_at", "scope", "home", "away"), row)))
@@ -773,13 +802,7 @@ def window_missed_reason(match: dict, last_pull: str | None) -> str | None:
 
 def late_backfill_open_void_ids(con: sqlite3.Connection) -> set[int]:
     """尚未解除的退票/取消/推迟/腰斩场次。这些场次不再进入受控补拉写分。"""
-    placeholders = ", ".join("?" for _ in LATE_BACKFILL_VOID_FLAGS)
-    rows = con.execute(
-        "select distinct match_id from result_ingest_flags "
-        f"where flag in ({placeholders}) and resolved_at is null",
-        tuple(LATE_BACKFILL_VOID_FLAGS),
-    ).fetchall()
-    return {int(r[0]) for r in rows}
+    return _active_flag_ids(con, VOID_RESULT_FLAGS)
 
 
 def late_backfill_candidates(
@@ -807,9 +830,7 @@ def late_backfill_candidates(
     if since:
         q += " and m.kickoff_at >= ?"
         args.append(since)
-    void_ids = late_backfill_open_void_ids(con) if con.execute(
-        "select 1 from sqlite_master where name='result_ingest_flags'"
-    ).fetchone() else set()
+    void_ids = late_backfill_open_void_ids(con)
     attempted = (state or {}).get("late_backfill_attempted") or {}
     out = []
     for row in con.execute(q, args):
@@ -951,12 +972,13 @@ def write_daily_summary(db: str, path: Path, now: dt.datetime, days: int = 14):
     has_log = con.execute("select 1 from sqlite_master where name = 'result_ingest_log'").fetchone()
     lines = ["# 赛果定时入库每日汇总", "",
              f"本文件由赛果定时入库程序自动生成，最后更新时间是 {iso(now)}（北京时间）。",
-             "「补到」是当天写入研究副本 v2d3 的赛果场数；「还缺」是当天开赛、已过开赛后 3 小时但仍没有赛果的场数；"
+             "「补到」是当天写入的赛果场数。「还缺」是当天开赛满 3 小时仍无赛果的普通场数，特殊场次单列。"
              "「冲突」是当天开赛、两个来源比分不一致而没有写入的场数；「特殊」是推迟、取消、腰斩或退款的场数；"
              "「单一来源」是当天开赛、只有 5DF 一个来源且 Football-Data.co.uk 也核对不到的场数（标记 single_source）。", ""]
     lines += ["| 日期 | 补到 | 还缺 | 冲突 | 特殊 | 单一来源 | 竞彩网缓存刷新 | 还缺的场次 |",
               "|---|---|---|---|---|---|---|---|"]
     recs = refresh_records(path.parent)
+    void_ids = late_backfill_open_void_ids(con)
     for i in range(days):
         D = (now - dt.timedelta(days=i)).date()
         lo, hi = f"{D.isoformat()}T00:00:00+08:00", f"{(D + dt.timedelta(days=1)).isoformat()}T00:00:00+08:00"
@@ -965,15 +987,14 @@ def write_daily_summary(db: str, path: Path, now: dt.datetime, days: int = 14):
         miss = [r for r in con.execute(
             "select m.id, m.jc_id, m.home_team, m.away_team, m.kickoff_at from matches m left join results r on r.match_id = m.id "
             "where r.match_id is null and m.kickoff_at >= ? and m.kickoff_at < ?", (lo, hi))
-            if now - dt.datetime.fromisoformat(r[4]) >= dt.timedelta(hours=MAIN_PULL_H)]
+            if r[0] not in void_ids and now - dt.datetime.fromisoformat(r[4]) >= dt.timedelta(hours=MAIN_PULL_H)]
         conf = spec = single = 0
         if has_log:
-            ids = [r[0] for r in miss]
             fl = con.execute("select f.match_id, f.flag from result_ingest_flags f join matches m on m.id = f.match_id "
                              "left join results r on r.match_id = m.id where r.match_id is null and f.resolved_at is null "
                              "and m.kickoff_at >= ? and m.kickoff_at < ?", (lo, hi)).fetchall()
             conf = len({a for a, f in fl if f == "score_conflict"})
-            spec = len({a for a, f in fl if f in ("refund", "postponed", "cancelled", "abandoned")})
+            spec = len({a for a, f in fl if f in VOID_RESULT_FLAGS})
             single = con.execute("select count(distinct f.match_id) from result_ingest_flags f join matches m on m.id = f.match_id "
                                  "where f.flag = 'single_source' and f.resolved_at is null and m.kickoff_at >= ? "
                                  "and m.kickoff_at < ?", (lo, hi)).fetchone()[0]

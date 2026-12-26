@@ -125,6 +125,8 @@ API_ROOT = Path(str(_MA_API_ROOT))
 sys.path.insert(0, str(API_ROOT))
 sys.path.insert(0, str(API_ROOT / "scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import target_receipts  # noqa: E402
 from app import collection_schedule as cs  # noqa: E402  后端同一套目标函数
 from app import schedule_status as sched_gap  # noqa: E402  推迟 / 取消 / 其他
 from validate_ah_sign import check_rows  # noqa: E402  后端同一套正负号校验
@@ -913,8 +915,16 @@ def capture_group(cl: Client, D: str, fid, tgts: list[dict], plan: dict, late=Fa
         for r in rows:
             append_jsonl(D_STAGE / f"{D}.jsonl", r)
         nrows += len(rows)
-        st[t["target_key"]] = {"status": ("captured_late" if late else "captured") if code == 200 and rows
-                               else ("no_odds" if code == 200 else f"http_{code}"),
+        usable = [r for r in rows if _complete_quote(r, opening=t["phase"] == "live")]
+        if code != 200:
+            status = f"http_{code}"
+        elif usable:
+            status = "captured_late" if late else "captured"
+        elif (raw.get("data") or {}).get("bookmakers") == [] and not raw.get("error"):
+            status = "no_odds"
+        else:
+            status = "incomplete_response"
+        st[t["target_key"]] = {"status": status, "capture_ids": [r["capture_id"] for r in usable],
                                "fetched_at": iso(fetched), "target_at": t["target_at"], "raw_path": rel,
                                "rows": len(rows),
                                "books_asian": sorted({r["book"] for r in rows if r["market"] == "asian"})}
@@ -1069,19 +1079,20 @@ def _has_table(conn, name: str) -> bool:
     return conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)).fetchone() is not None
 
 
+def _complete_quote(r: dict, *, opening: bool) -> bool:
+    prefix = "open_" if opening else "price_"
+    fields = {"asian": ("home", "away"), "ou": ("over", "under")}.get(r["market"], ("home", "draw", "away"))
+    return (all(r.get(prefix + name) is not None for name in fields)
+            and (r["market"] not in ("asian", "ou") or r.get("open_line_api" if opening else "line_api") is not None))
+
+
 def open_fill_vals(r: dict) -> dict | None:
     """User rule 2026-10-10: the 11:10 fetch is no longer stored as a stage of its own (rule_1110 or instant).
     It only fills each book's opening quote, taken from the interface "opening" field of that fetch, and only
     when the replica has no opening row yet for that match, book and market (for example a newly opened match).
     The current ("closing") value of the 11:10 fetch is never written. Returns None when the fetch carries no
     opening field. r must already be oriented (flip applied) and carry _match_id."""
-    if r.get("market") == "asian":
-        if r.get("open_line_api") is None or r.get("open_home") is None or r.get("open_away") is None:
-            return None
-    elif r.get("market") == "ou":
-        if r.get("open_line_api") is None or r.get("open_over") is None or r.get("open_under") is None:
-            return None
-    elif r.get("open_home") is None or r.get("open_draw") is None or r.get("open_away") is None:
+    if not _complete_quote(r, opening=True):
         return None
     asian, ou = r["market"] == "asian", r["market"] == "ou"
     ex = {"api_phase": "opening", "odds_source": "live", "capture": "interface_opening_field",
@@ -1787,27 +1798,27 @@ def _rule_odds_md_lines(report: dict) -> list[str]:
     return lines
 
 
-def summary(D: str) -> dict:
+def summary(D: str, *, capture_errors: dict | None = None) -> dict:
     plan = load_plan(D) or {"targets": [], "matches": [], "missing_mapping": [], "jc_number_gaps": []}
     st = jload(state_path(D), {})
     ist = jload(D_STATE / f"ingest_{D}.json", {})
     rows = staged_rows(D)
     by_target: dict[str, dict] = {}
-    for t in plan["targets"]:
+    for t in {t["target_key"]: t for t in plan["targets"]}.values():
         k = f"{t['phase']}|{t['phase_variant']}"
         b = by_target.setdefault(k, {"targets": 0, "captured": 0, "missed": 0, "pending": 0, "no_odds": 0,
                                      "asof_backfilled": 0, "error": 0})
         b["targets"] += 1
-        s = (st.get(t["target_key"]) or {}).get("status")
+        s = "error" if t["target_key"] in (capture_errors or {}) else (st.get(t["target_key"]) or {}).get("status")
         if s in ("captured", "captured_late"):
             b["captured"] += 1
         elif s == "missed":
             b["missed"] += 1
-        elif s is None:
+        elif s is None or s == "incomplete_response":
             b["pending"] += 1
         elif s == "no_odds":
             b["no_odds"] += 1
-        elif s in ("asof_backfilled", "rescued"):
+        elif s in target_receipts.RECOVERED:
             # 事后补写不是窗内即时命中
             b["asof_backfilled"] += 1
         else:
@@ -1882,7 +1893,8 @@ def summary(D: str) -> dict:
             "n_exception": out.get("n_exception"),
             "targets_by_phase": {
                 k: {"targets": v.get("targets"), "captured": v.get("captured"),
-                    "missed": v.get("missed"), "pending": v.get("pending")}
+                    "missed": v.get("missed"), "pending": v.get("pending"),
+                    "error": v.get("error"), "no_odds": v.get("no_odds"), "asof_backfilled": v.get("asof_backfilled")}
                 for k, v in (out.get("targets_by_phase") or {}).items()
             },
             "rule_odds": rule_summary,
@@ -1939,17 +1951,20 @@ def tick(cl: Client) -> dict:
                     and (D_STAGE / f"{D}.jsonl").exists():
                 changed_days.append(D)
     due, missed = due_targets(plans, now)
+    due = list({t["target_key"]: t for t in due}.values())
+    missed = list({t["target_key"]: t for t in missed}.values())
     if missed:
         mark_missed(missed)
     groups: dict[tuple, list] = {}
     for t in due:
         groups.setdefault((t["_D"], t["fixture_id"]), []).append(t)
-    res = []
+    capture_errors = {}
     for (D, fid), ts in sorted(groups.items(), key=lambda kv: min(t["target_at"] for t in kv[1])):
         plan = next(p for p in plans if p["jingcai_date"] == D)
         try:
-            res.append(capture_group(cl, D, fid, ts, plan))
+            capture_group(cl, D, fid, ts, plan)
         except Exception as e:
+            capture_errors.update({t["target_key"]: type(e).__name__ for t in ts})
             health("capture_error", fixture_id=fid, error=str(e)[:300], tb=traceback.format_exc()[-800:])
     touched = sorted({D for (D, _) in groups} | {t["match_uid"].split("|")[0] for t in missed} | set(changed_days))
     ingest_by_day: dict[str, dict] = {}
@@ -1965,30 +1980,31 @@ def tick(cl: Client) -> dict:
             ingest_errors[D] = str(e)[:300]
             health("ingest_error", jingcai_date=D, error=str(e)[:300], tb=traceback.format_exc()[-800:])
         try:
-            summaries[D] = summary(D)
+            summaries[D] = summary(D, capture_errors=capture_errors)
         except Exception as e:
             health("summary_error", jingcai_date=D, error=str(e)[:300], tb=traceback.format_exc()[-800:])
     # 赔率窗口先抓完，再按联赛拉赛前积分榜，避免积分榜请求挡住到点的赔率。
     standings_summary = _run_prematch_standings(cl, plans)
+    try:
+        receipts, batches = target_receipts.reconcile(
+            plans, due, missed, capture_errors, ingest_errors,
+            lambda day: (jload(state_path(day), {}), jload(D_STATE / f"ingest_{day}.json", {})), iso(now_cn()),
+        )
+        due_rows = [receipts[t["target_key"]] for t in due]
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        # 与其他标记一样，回执目录不可用时仍让下一轮按时采集，但不能误报齐套。
+        health("stage_mark_error", stage="live.targets", error=type(exc).__name__)
+        due_rows, batches = target_receipts.unconfirmed(due, missed, iso(now_cn()))
     captured_by_phase = {"live": 0, "mid": 0, "close": 0, "pending": 0}
-    phase_days: dict[str, set[str]] = {"live": set(), "mid": set(), "close": set()}
-    for (D, fid), ts in groups.items():
-        for t in ts:
-            ph = t.get("phase") or "other"
-            if ph in phase_days:
-                phase_days[ph].add(D)
-            if ph in captured_by_phase:
-                captured_by_phase[ph] += 1
-            else:
-                captured_by_phase.setdefault(ph, 0)
-                captured_by_phase[ph] += 1
+    for r in due_rows:
+        if r["capture"] == "captured":
+            captured_by_phase[r["phase"]] += 1
     batch_marks: dict[str, dict] = {}
-    if captured_by_phase.get("live"):
-        batch_marks["open"] = _rule_batch_mark("open", phase_days["live"], ingest_by_day, ingest_errors)
-    if captured_by_phase.get("mid"):
-        batch_marks["mid"] = _rule_batch_mark("mid", phase_days["mid"], ingest_by_day, ingest_errors)
-    if captured_by_phase.get("close"):
-        batch_marks["close"] = _rule_batch_mark("close", phase_days["close"], ingest_by_day, ingest_errors)
+    for ph, batch in batches.items():
+        phase = target_receipts.PHASES[ph]
+        stored_days = {d for d, c in batch["by_day"].items() if c["captured_targets"]}
+        batch_marks[phase] = _rule_batch_mark(phase, set(batch["by_day"]), ingest_by_day,
+                                              {d: err for d, err in ingest_errors.items() if d in stored_days})
     lag_n = 0
     for day_summary in summaries.values():
         comp = day_summary.get("rule_odds_completeness") or {}
@@ -2016,6 +2032,7 @@ def tick(cl: Client) -> dict:
             "calls_total": cl.calls,
             "remaining": cl.remaining,
             "captured_targets_by_phase": captured_by_phase,
+            "target_counts": target_receipts.counts(due_rows),
             "touched_days": touched,
             "rule_odds_ok": rule_odds_ok,
             "rule_odds_lag_n": lag_n,
@@ -2047,13 +2064,14 @@ def tick(cl: Client) -> dict:
     )
     def _write_batch(stage: str, phase: str, note: str | None = None) -> None:
         info = batch_marks[phase]
+        batch = batches["live" if phase == "open" else phase]
         gap_lists = []
-        for day in sorted(phase_days[{"open": "live", "mid": "mid", "close": "close"}[phase]]):
+        for day in batch["by_day"]:
             path = ((ingest_by_day.get(day) or {}).get("rule_odds") or {}).get("gap_list")
             if path:
                 gap_lists.append(path)
         summary_body = {
-            "captured_targets": captured_by_phase[{"open": "live", "mid": "mid", "close": "close"}[phase]],
+            **batch,
             "gap_n": info["gap_n"],
             "gaps": info["gaps"],
             "ingest_errors": info["ingest_errors"],
@@ -2061,7 +2079,8 @@ def tick(cl: Client) -> dict:
         if note:
             summary_body["note"] = note
         refs = {"gap_lists": gap_lists} if gap_lists else None
-        _stage_marks_write(stage, status=info["status"], summary=summary_body, refs=refs)
+        status = "fail" if batch["open_issues"] else info["status"]
+        _stage_marks_write(stage, status=status, summary=summary_body, refs=refs)
 
     if "open" in batch_marks:
         _write_batch("live.open_batch", "open", "phase=live（11:10／开盘补初盘相关）")

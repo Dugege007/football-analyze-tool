@@ -165,6 +165,70 @@ def test_apply_void_flag_resolves_cutoff_without_writing_score(tmp_path):
     assert flags["no_result_after_cutoff"] == R.iso(now)
     c.close()
 
+@pytest.mark.parametrize("special", ["cancelled", "postponed", "refund", "abandoned"])
+@pytest.mark.parametrize("cutoff_first", [False, True])
+def test_cutoff_and_special_in_both_orders(tmp_path, special, cutoff_first):
+    db = mkdb(tmp_path)
+    now = dt.datetime(2026, 10, 10, 19, 1, tzinfo=TZ)
+
+    def put(flag, at):
+        return R.apply(db, [({"id": 1}, {"action": "flag", "flags": [(flag, {})]})],
+                       tmp_path / "bk", "test", at)
+
+    if cutoff_first:
+        put("no_result_after_cutoff", now)
+    special_at = now + dt.timedelta(minutes=1)
+    put(special, special_at)
+    put(special, now + dt.timedelta(minutes=2))
+    con = sqlite3.connect(db)
+    assert R.cutoff_expired(con, now, None) == []
+    assert not R.late_backfill_candidates(con, now, {})
+    assert not R.pending_matches(con, now, None, True)
+    con.close()
+    # 另一个进程早前筛出的过期名单不能重新激活缺分。
+    assert put("no_result_after_cutoff", now + dt.timedelta(minutes=3))["flagged"] == 0
+    con = sqlite3.connect(db)
+    assert con.execute("select count(*) from results where match_id=1").fetchone()[0] == 0
+    flags = dict(con.execute("select flag, resolved_at from result_ingest_flags where match_id=1"))
+    assert flags == ({special: None, "no_result_after_cutoff": R.iso(special_at)} if cutoff_first else {special: None})
+    con.close()
+    out = tmp_path / "summary.md"
+    R.write_daily_summary(db, out, now, days=1)
+    line = next(s for s in out.read_text(encoding="utf-8").splitlines() if s.startswith("| 2026-10-10"))
+    assert [v.strip() for v in line.split("|")[3:6]] == ["0", "0", "1"]
+
+
+def test_cutoff_boundary_restart_and_final_score(tmp_path, monkeypatch):
+    db = mkdb(tmp_path)
+    cutoff = dt.datetime(2026, 10, 10, 19, tzinfo=TZ)
+    con = sqlite3.connect(db)
+    con.execute("alter table matches add column schedule_status text")
+    con.execute("update matches set schedule_status='other' where id=1")
+    con.commit()
+    assert not R.cutoff_expired(con, cutoff, None)
+    after = cutoff + dt.timedelta(seconds=1)
+    assert [m["id"] for m in R.cutoff_expired(con, after, None)] == [1]
+    con.close()
+    monkeypatch.setattr(R, "fill_due_red_cards", lambda *a, **k: {})
+    monkeypatch.setattr(R, "pull_xg_after_tick", lambda *a, **k: {})
+    args = argparse.Namespace(db=db, since=None, backup_root=tmp_path / "bk")
+    for n in range(3):
+        # 重读同一状态文件和丢失进程状态两种重启。
+        state = R.State(tmp_path / f"poll-{n // 2}.json")
+        r = R.tick(args, state, None, after + dt.timedelta(minutes=n), lambda _: None)
+        assert r["flagged"] == (1 if n == 0 else 0)
+    at = after + dt.timedelta(minutes=4)
+    write = {"action": "write", "score": (2, 1), "source": "5df_csl", "flags": []}
+    R.apply(db, [({"id": 1}, write)], tmp_path / "bk", "score", at)
+    con = sqlite3.connect(db)
+    assert not R.cutoff_expired(con, at, None)
+    assert con.execute("select first_seen_at, last_seen_at, resolved_at from result_ingest_flags "
+                       "where match_id=1 and flag='no_result_after_cutoff'").fetchall() == [
+        (R.iso(after), R.iso(after), R.iso(at))]
+    assert con.execute("select home_goals,away_goals from results where match_id=1").fetchall() == [(2, 1)]
+    con.close()
+
+
 def test_pending_matches_window(tmp_path):
     db = mkdb(tmp_path)
     c = sqlite3.connect(db)
