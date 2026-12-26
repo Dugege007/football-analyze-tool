@@ -218,6 +218,8 @@ npm run dev
 
 ## 关键口径文档
 
+开发进度见[整体路线图](docs/schema/analysis-tool-roadmap-20261006.md)和[后续任务卡](docs/schema/analysis-tool-tasks.md)。任务卡列出优先顺序、可复用的实现和验收样例。
+
 | 主题 | 文档 |
 |---|---|
 | 盘口阶段术语（初/中/临、规则/真实） | `docs/schema/v2_0-odds-phase-terminology.md` |
