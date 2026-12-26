@@ -115,27 +115,30 @@ def date_range(days: int | None, d_from: str | None, d_to: str | None) -> list[s
     return [(today - timedelta(days=i)).isoformat() for i in range(n - 1, -1, -1)]
 
 
-def load_plans(days: list[str]) -> list[dict]:
+def load_plans(days: list[str], *, plan_dir: Path | None = None) -> list[dict]:
     plans = []
     for D in days:
-        p = jload(D_PLAN / f"{D}.json")
+        p = jload((plan_dir or D_PLAN) / f"{D}.json")
         if p:
+            if p.get("jingcai_date") != D:
+                raise ValueError("计划内的竞彩日与文件名不符")
             plans.append(p)
     return plans
 
 
-def snapshot_coverage(db: Path) -> dict[tuple[str, str, str], set[str]]:
+def snapshot_coverage(db: Path, *, day: str | None = None) -> dict[tuple[str, str, str], set[str]]:
     """(match_uid, channel, point) → {books present}。只读副本。"""
     out: dict[tuple[str, str, str], set[str]] = {}
     if not db.exists():
         return out
-    conn = sqlite3.connect(f"file:{db.resolve()}?mode=ro", uri=True)
+    conn = sqlite3.connect(db.resolve().as_uri() + "?mode=ro", uri=True)
     try:
         rows = conn.execute(
             "SELECT m.match_uid, o.channel, o.point, o.book "
             "FROM odds_snapshot o JOIN matches m ON m.id=o.match_id "
-            "WHERE o.market='asian' AND o.book IN (?,?,?,?)",
-            CORE_BOOKS,
+            "WHERE o.market='asian' AND o.book IN (?,?,?,?)"
+            + (" AND m.jingcai_date=?" if day else ""),
+            (*CORE_BOOKS, day) if day else CORE_BOOKS,
         ).fetchall()
         for uid, ch, pt, book in rows:
             out.setdefault((uid, ch, pt), set()).add(book)
@@ -232,23 +235,36 @@ def scan(
     include_real: bool = False,
     db: Path = REPLICA_DB,
     now: datetime | None = None,
+    live_dir: Path | None = None,
+    include_evidence: bool = False,
 ) -> dict:
     n = now or now_cn()
-    plans = load_plans(days)
-    cov = snapshot_coverage(db)
+    plan_dir = live_dir / "plan" if live_dir is not None else D_PLAN
+    state_dir = live_dir / "state" if live_dir is not None else D_STATE
+    plans = load_plans(days, plan_dir=plan_dir)
+    cov = snapshot_coverage(db, day=days[0] if len(days) == 1 else None)
+    evidence = []
     gaps: list[dict] = []
-    skipped_no_plan = [d for d in days if not (D_PLAN / f"{d}.json").exists()]
+    skipped_no_plan = [d for d in days if not (plan_dir / f"{d}.json").exists()]
     per_day: dict[str, dict] = {}
 
     for plan in plans:
         D = plan["jingcai_date"]
-        st = jload(D_STATE / f"captured_{D}.json", {}) or {}
+        st = jload(state_dir / f"captured_{D}.json", {}) or {}
         day_gaps = []
         n_eligible = 0
         for t in plan.get("targets") or []:
             if not eligible_target(t, include_real=include_real):
                 continue
             n_eligible += 1
+            if include_evidence:
+                uid, channel, point = snapshot_lookup_key(t)
+                entry = st.get(t["target_key"]) or {}
+                evidence.append({
+                    "target_key": t["target_key"], "match_uid": uid, "channel": channel, "point": point,
+                    "target_at": t.get("target_at"), "capture": entry.get("status"),
+                    "evidence_at": entry.get("noted_at") or entry.get("fetched_at"),
+                })
             g = classify_gap(t, st, cov, now=n)
             if g:
                 day_gaps.append(g)
@@ -304,6 +320,7 @@ def scan(
             for g in gaps
         ],
         "_enqueue_targets": gaps,  # 内部：完整 tgt 供入队
+        **({"evidence": evidence} if include_evidence else {}),
     }
 
 

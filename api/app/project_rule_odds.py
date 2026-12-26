@@ -219,6 +219,11 @@ def _extras_payload(row: sqlite3.Row, *, source_tag: str, extras_style: str, mar
     return payload
 
 
+def live_projection_extras(snapshot: sqlite3.Row, market: str) -> dict[str, Any]:
+    """日常投影的来源证据。撤回和只读核对均以投影写入时的格式为准。"""
+    return _extras_payload(snapshot, source_tag=SRC_TAG, extras_style="live", market=market)
+
+
 def retract_live_asian_mid(conn: sqlite3.Connection, snapshot: sqlite3.Row) -> sqlite3.Row | None:
     """在撤回快照的同一事务里，撤销该快照生成且未被改动的中盘，返回原行供撤销日志使用。"""
     if (not projection_enabled() or snapshot["source"] != "5df_live"
@@ -228,7 +233,7 @@ def retract_live_asian_mid(conn: sqlite3.Connection, snapshot: sqlite3.Row) -> s
         return None
     # 按投影时的原样比对来源、快照 ID、时刻和符号约定。额外的人工附注也要保留。
     extras = json.dumps(
-        _extras_payload(snapshot, source_tag=SRC_TAG, extras_style="live", market="asian"),
+        live_projection_extras(snapshot, "asian"),
         ensure_ascii=False,
     )
     old = conn.execute(
