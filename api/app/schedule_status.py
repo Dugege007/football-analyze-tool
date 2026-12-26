@@ -293,7 +293,7 @@ def assign_list_positions(items: list[dict]) -> None:
             echo["match"]["list_seq"] = seq
 
 
-def expand_listings(items: list[dict], *, date_from: str, date_to: str) -> list[dict]:
+def _listing_rows(items: list[dict], date_from: str, date_to: str) -> list[dict]:
     """竞彩日区间内保留原编号顺序的一行。开赛日历日更晚、且落在区间内时再列一行。"""
     out: list[dict] = []
     for item in items:
@@ -315,7 +315,20 @@ def expand_listings(items: list[dict], *, date_from: str, date_to: str) -> list[
             echo["row_id"] = f"{base}#kickoff"
             echo["match_id"] = base
             out.append(echo)
-    assign_list_positions(out)
+    return out
+
+
+def expand_listings(items: list[dict], *, date_from: str, date_to: str, context: list[dict] | None = None) -> list[dict]:
+    """按整段排位，仅返回本页的原场与回显。"""
+    out = _listing_rows(items, date_from, date_to)
+    if context:
+        span = _listing_rows(context, date_from, date_to)
+        assign_list_positions(span)
+        positions = {it["row_id"]: it["match"]["list_seq"] for it in span}
+        for it in out:
+            it["match"]["list_seq"] = positions[it["row_id"]]
+    else:
+        assign_list_positions(out)
     out.sort(key=lambda it: (
         (it.get("match") or {}).get("list_date") or "",
         int((it.get("match") or {}).get("list_seq") or 0),

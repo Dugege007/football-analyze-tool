@@ -142,8 +142,8 @@ def test_whole_formal_table_output_never_contains_a_batch_name(monkeypatch):
             body = r.json()
             blobs.append(json.dumps(body))
             n_items += body["count"]
-            offset += body["count"]
-            if body["count"] == 0 or offset >= body["total"]:
+            offset = body["next_offset"]
+            if offset is None:
                 break
     assert n_items > 0
     assert "gapfill" not in "".join(blobs)

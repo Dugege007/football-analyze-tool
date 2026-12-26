@@ -25,7 +25,8 @@ import { AG_GRID_LOCALE_CN } from '@ag-grid-community/locale'
 import { HelpTip } from '../components/HelpTip'
 import { renderJingcaiDateCell, useMatchDateMarks } from '../components/useMatchDateMarks'
 import { DEFAULT_STRATEGY } from '../api/strategies'
-import { apiBooks, loadRows, type DataMode } from '../sheet2/load'
+import { useLatestRequest } from '../api/useLatestRequest'
+import { loadRows, type DataMode } from '../sheet2/load'
 import { SHEET_RANGE_PRESETS, clampSheetYmdRange, currentInstantMs, matchingSheetRangePresets, sheetRangePreset, type SheetRangePresetId } from '../sheet2/dateRangePresets'
 import { ALL_SHEET_TABS, BOOK_TABS, buildSheetColumns, CMP_MARKET, OVERVIEW_TABS, type SheetTabId } from '../sheet2/tabColumns'
 import { BOOKS, BOOK_NAME, type Book, type Row } from '../sheet2/types'
@@ -48,7 +49,7 @@ const OVERVIEW = OVERVIEW_TABS
 const ALL_TABS: TabId[] = ALL_SHEET_TABS
 
 /** 按接口顶层 books 排机构列；接口没给时用默认顺序。多家平均固定在最前（第 1 期已定），其余按接口顺序。 */
-function orderBooks(def: Book[]): Book[] {
+function orderBooks(def: Book[], apiBooks?: string[] | null): Book[] {
   const ab = apiBooks?.filter((b): b is Book => (def as string[]).includes(b)) ?? []
   if (!ab.length) return def
   const rest = ab.filter((b) => b !== 'avg')
@@ -92,9 +93,12 @@ export default function SheetPage() {
     const last7 = sheetRangePreset('last7', Date.now())
     return [dayjs(last7.from), dayjs(last7.to)]
   })
-  const [rows, setRows] = useState<Row[]>([])
-  const [loading, setLoading] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const from = range[0].format('YYYY-MM-DD')
+  const to = range[1].format('YYYY-MM-DD')
+  const request = useCallback((signal: AbortSignal) => loadRows(mode, from, to, DEFAULT_STRATEGY, signal), [mode, from, to])
+  const { data, loading, error, retry } = useLatestRequest(request)
+  const rows = data?.rows ?? []
+  const apiBooks = data?.books
   const [predBook, setPredBookState] = useState<Book>(() => {
     try {
       const v = localStorage.getItem(LS_BOOK) as Book | null
@@ -123,21 +127,6 @@ export default function SheetPage() {
     }
   }
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    setError(null)
-    try {
-      setRows(await loadRows(mode, range[0].format('YYYY-MM-DD'), range[1].format('YYYY-MM-DD'), DEFAULT_STRATEGY))
-    } catch (e) {
-      setRows([])
-      setError(e instanceof Error ? e.message : String(e))
-    } finally {
-      setLoading(false)
-    }
-  }, [mode, range])
-  useEffect(() => {
-    void load()
-  }, [load])
   useEffect(() => {
     const timer = setInterval(() => setClockMs(currentInstantMs()), 60 * 1000)
     return () => clearInterval(timer)
@@ -149,8 +138,8 @@ export default function SheetPage() {
   const ro = cmpMarket ? !!resultOnly[tab] : false
 
   const columnDefs = useMemo(() => {
-    return withHeaderTips(buildSheetColumns({ tab, settleBook, resultOnly: ro, orderBooks }))
-  }, [tab, settleBook, ro, rows])
+    return withHeaderTips(buildSheetColumns({ tab, settleBook, resultOnly: ro, orderBooks: (books) => orderBooks(books, apiBooks) }))
+  }, [tab, settleBook, ro, apiBooks])
 
   const showBookSelect = tab === 'predict' || tab === 'fundamentals' || !!cmpMarket
   const mockCount = rows.filter((r) => r._mock).length
@@ -219,7 +208,7 @@ export default function SheetPage() {
           />
           <HelpTip tip={'第 1 期调试用。\n接口：只用批量接口的数据。\n模拟：只用前端模拟数据。\n接口+模拟：两者都列出。'} />
         </Space>
-        <Button icon={<ReloadOutlined />} onClick={() => void load()} loading={loading}>
+        <Button icon={<ReloadOutlined />} onClick={retry} loading={loading}>
           刷新
         </Button>
         {mockCount > 0 && <Tag color="purple">模拟数据 {mockCount} 场</Tag>}
@@ -257,8 +246,8 @@ export default function SheetPage() {
         )}
       </Space>
 
-      {error && <Alert type="error" showIcon message={error} style={{ marginBottom: 8 }} />}
-      {!error && !loading && rows.length === 0 && <Alert type="info" showIcon message="所选日期内没有比赛数据。" style={{ marginBottom: 8 }} />}
+      {error && <Alert type="error" showIcon title={error} style={{ marginBottom: 8 }} />}
+      {!error && !loading && rows.length === 0 && <Alert type="info" showIcon title="所选日期内没有比赛数据。" style={{ marginBottom: 8 }} />}
 
       {/* 吃掉筛选行以下的剩余高度，底边贴页脚。筛选行变高时这里跟着缩短。 */}
       <div className="sheet2-grid">

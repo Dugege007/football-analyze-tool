@@ -1570,19 +1570,34 @@ def _alt_of(market: str, src: dict, *, out_of_window: bool) -> dict:
             "fetch_lag_min": src.get("fetch_lag_min"), "out_of_window": bool(out_of_window)}
 
 
-def daily_check_summary(items: list[dict]) -> dict:
+def ticket_rows(items: list[dict]) -> list[dict]:
+    """旧数据没有 listing_role 时就是原场，回显只作展示。"""
+    return [it for it in items if (it["match"].get("listing_role") or "ticket") == "ticket"]
+
+
+def daily_check_summary(items: list[dict], *, details: bool = False) -> dict:
     """日核对清单计数（本页）：每个原因数场次；instant_src_diff / 自采超窗 另给 (公司, 市场) 格子数。
     返还率「偏高」(fallback_hl_level=high) 不是告警，不进日核对（0.3.20）。"""
-    by: dict[str, int] = {}
+    by: dict[str, dict[str, None]] = {}
+    seen: set[str] = set()
+    flagged: set[str] = set()
     cells = oow = 0
-    for it in items:
+    for it in ticket_rows(items):
+        uid = it["match_id"]
         for k in it["match"].get("daily_check") or []:
-            by[k] = by.get(k, 0) + 1
+            by.setdefault(k, {})[uid] = None
+            flagged.add(uid)
+        if uid in seen:
+            continue
+        seen.add(uid)
         cells += sum(1 for e in (it.get("live") or []) if e.get("instant_src_diff"))
         oow += int(it["match"].get("own_1110_out_of_window_cells") or 0)
-    return {"scope": "page", "n_matches": sum(1 for it in items if it["match"].get("daily_check")),
-            "by_reason": dict(sorted(by.items())), "instant_src_diff_cells_in_live": cells,
-            "own_1110_out_of_window_cells": oow}
+    summary = {"scope": "page", "n_matches": len(flagged),
+               "by_reason": {k: len(by[k]) for k in sorted(by)}, "instant_src_diff_cells_in_live": cells,
+               "own_1110_out_of_window_cells": oow}
+    if details:
+        summary.update(n_rows=len(seen), by_reason_matches={k: list(by[k]) for k in sorted(by)})
+    return summary
 
 
 def build_live(d: _Data, mpk: int, jingcai_date: str, mode: str, as_of: datetime,
@@ -2262,6 +2277,7 @@ class TableResponse(_M_):
     total: int
     limit: int
     offset: int
+    next_offset: Optional[int] = None
     count: int
     daily_check_summary: Optional[dict[str, Any]] = None  # 0.3.19：本页各日核对原因计数（全量见 scripts/daily_check_report.py）
     strategy_leak_suspect: Optional[str] = None  # 0.3.20：本次 strategy 参数的 leak_suspect（config overlay）
@@ -2922,19 +2938,18 @@ def build_table(conn: sqlite3.Connection, *, date_from: str | None, date_to: str
             WHERE {where}
             ORDER BY m.jingcai_date, COALESCE(m.kickoff_hour, 99), COALESCE(m.jc_no, 999999), m.id
             LIMIT ? OFFSET ?""", args + [limit, offset]).fetchall())
-    # 竞彩日不在本页、但新开赛日历日落在本页的推迟场，稍后再按开赛时间列一行。
+    # 分页单位是原场。区间外移入的回显只附给首页，即使区间内没有原场。
+    next_offset = offset + len(rows) if rows and offset + len(rows) < total else None
     match_cols = {r[1] for r in conn.execute("PRAGMA table_info(matches)")}
-    if "schedule_status" in match_cols and "kickoff_actual" in match_cols:
+    if offset == 0 and "schedule_status" in match_cols and "kickoff_original" in match_cols:
         extra_where = (
-            "m.schedule_status = 'postponed' AND m.kickoff_actual IS NOT NULL "
-            "AND substr(m.kickoff_actual, 1, 10) BETWEEN ? AND ? "
+            "m.schedule_status = 'postponed' "
             "AND NOT (m.jingcai_date BETWEEN ? AND ?)"
         )
-        extra_args: list[Any] = [date_from, date_to, date_from, date_to]
+        extra_args: list[Any] = [date_from, date_to]
         if scope_db != "all":
             extra_where += " AND m.scope = ?"
             extra_args.append(scope_db)
-        seen_ids = {r["id"] for r in rows}
         for extra in conn.execute(
             f"""SELECT m.*, l.name_zh_canonical AS league_canonical,
                        th.name_zh_canonical AS home_canonical, ta.name_zh_canonical AS away_canonical
@@ -2946,7 +2961,9 @@ def build_table(conn: sqlite3.Connection, *, date_from: str | None, date_to: str
                 ORDER BY m.id""",
             extra_args,
         ):
-            if extra["id"] not in seen_ids:
+            # 依据转换后的北京时间，不能截取带其他时区的原始日期。
+            day = sched_gap.cross_day_kickoff_date(dict(extra))
+            if day and date_from <= day <= date_to:
                 rows.append(extra)
     page_ids = [r["id"] for r in rows]
     _pending = tp.load_pending(conn)
@@ -2962,6 +2979,8 @@ def build_table(conn: sqlite3.Connection, *, date_from: str | None, date_to: str
     cells_cache: dict[int, tuple] = {}
     # 预警基准：样本按格子记录时刻排，查询时只取严格早于这一格抓取时刻、且不是同一场的格子（只在内存里）。
     alert_base = alb.AsOfCellBaseline(FALLBACK_QS)
+    # 同一天可横跨多页。用已有基准查询的轻量排位字段，整段只按同一套规则编号。
+    listing_context = []
     for mr in all_rows:
         extras = meta.get(mr["id"], {})
         kick = M.resolve_kickoff_dt(mr, extras)
@@ -2970,6 +2989,13 @@ def build_table(conn: sqlite3.Connection, *, date_from: str | None, date_to: str
         ko = _kickoff_check(mr, kick if has_ka else None, has_ka, extras) if has_ka else None
         if ko is not None:
             kick = ko["kickoff"]
+        if (next_offset is not None or offset) and (scope_db == "all" or mr["scope"] == scope_db) and (
+            date_from <= mr["jingcai_date"] <= date_to or _rowv(mr, "schedule_status") == "postponed"
+        ):
+            listing_context.append({"match_id": mr["match_uid"], "match": {
+                "jingcai_date": mr["jingcai_date"], "jc_no": mr["jc_no"], "jc_id": mr["jc_id"],
+                "kickoff_at": _iso(kick), **match_flags(mr, kick),
+            }})
         sched = _schedule(mr, kick, has_ka, ko)
         ah = {b: {p: build_ah_cell(d, mr["id"], b, p, sched, eff_as_of, kick) for p in PHASES} for b in BOOKS}
         # 0.3.22：澳门 5DF 并列列（与主列分 lane；基准/异动只在同 lane 内）
@@ -3335,7 +3361,7 @@ def build_table(conn: sqlite3.Connection, *, date_from: str | None, date_to: str
         })
 
     # 原竞彩日按编号留一行。推迟到更晚日历日的场，在新开赛那天再列一行。
-    items = sched_gap.expand_listings(items, date_from=date_from, date_to=date_to)
+    items = sched_gap.expand_listings(items, date_from=date_from, date_to=date_to, context=listing_context)
     # 2026-10-14：竞彩未开售胜平负的场次改原因代码；所有原因代码同时返回中文说明（前端不再维护对照表）
     _not_on_sale = reason_codes.load_jc_not_on_sale()
     for _it in items:
@@ -3483,9 +3509,8 @@ def build_table(conn: sqlite3.Connection, *, date_from: str | None, date_to: str
                              for i in items for p in PHASES)],
                          "legacy_tables": ["odds_asian", "odds_euro_home", "odds_jc_home"]},
         "total": total, "limit": limit, "offset": offset, "count": len(items),
-        "daily_check_summary": daily_check_summary(
-            [it for it in items if (it.get("match") or {}).get("listing_role") != "kickoff"]
-        ),
+        "next_offset": next_offset,
+        "daily_check_summary": daily_check_summary(items),
         "strategy_leak_suspect": leak.leak_suspect_for(strategy),  # 0.3.20
         "items": out_items,
     }

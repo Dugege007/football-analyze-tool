@@ -15,9 +15,9 @@ export interface WithSource<T> {
   source: DataSource
 }
 
-async function tryFetch<T>(path: string, base = '/api'): Promise<T | null> {
+async function tryFetch<T>(path: string, base = '/api', signal?: AbortSignal): Promise<T | null> {
   try {
-    const res = await fetch(`${base}${path}`)
+    const res = await fetch(`${base}${path}`, { signal })
     if (!res.ok) return null
     return (await res.json()) as T
   } catch {
@@ -28,12 +28,21 @@ async function tryFetch<T>(path: string, base = '/api'): Promise<T | null> {
 export async function listMatches(
   date: string,
   scope: string = 'jingcai',
+  signal?: AbortSignal,
 ): Promise<WithSource<MatchListResponse>> {
   const live = await tryFetch<MatchListResponse>(
     `/matches?date=${encodeURIComponent(date)}&scope=${encodeURIComponent(scope)}`,
+    '/api', signal,
   )
-  if (live) return { data: live, source: 'api' }
-  if (!USE_MOCK_FALLBACK) throw new Error('接口不可用且未启用假数据')
+  signal?.throwIfAborted()
+  if (live) {
+    if (live.date !== date || live.scope !== scope || !Array.isArray(live.items)
+        || live.items.some((row) => row.match?.date !== date || (scope !== 'all' && row.match.scope !== scope))) {
+      throw new Error('返回的赛程与所选日期或范围不符，请重试。')
+    }
+    return { data: live, source: 'api' }
+  }
+  if (!USE_MOCK_FALLBACK) throw new Error('赛程加载失败，请检查接口后重试。')
   return {
     data: { date, scope, items: mockListItems(date, scope) },
     source: 'mock',

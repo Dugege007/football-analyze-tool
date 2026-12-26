@@ -230,31 +230,95 @@ function mapJcResult(jc: any): NonNullable<Row['result']>['jc'] {
   return { had: mapJcItem(jc.had), hhad: mapJcItem(jc.hhad) }
 }
 
-/** 接口顶层 books（机构列顺序）；没给时为 null，页面用默认顺序 */
-export let apiBooks: string[] | null = null
+export interface SheetData {
+  rows: Row[]
+  books: string[] | null
+  asOf: string | null
+}
 
-export async function loadApi(dateFrom: string, dateTo: string, strategy: string): Promise<Row[]> {
-  const rows: Row[] = []
-  for (let offset = 0; ; offset += 200) {
+const listDay = (r: Row) => r.match.list_date ?? r.match.jingcai_date
+const rowKey = (r: Row) => r.row_id ?? r.match_id
+const compare = (a: string, b: string) => a < b ? -1 : a > b ? 1 : 0
+
+/** 旧版按页排位，同一天的编号可能从头再排。按 schedule_status.assign_list_positions 合并。 */
+function restoreLegacyOrder(rows: Row[]) {
+  const days = new Map<string, Row[]>()
+  for (const row of rows) {
+    const day = listDay(row)
+    if (!days.has(day)) days.set(day, [])
+    days.get(day)!.push(row)
+  }
+  const number = (r: Row) => Number(r.match.jc_id?.match(/\d+$/)?.[0] ?? 1e9)
+  const time = (r: Row) => Date.parse(r.match.kickoff_actual ?? r.match.kickoff_at ?? '') || 1e18
+  const byTime = (a: Row, b: Row) => time(a) - time(b) || number(a) - number(b) || compare(a.match_id, b.match_id)
+  for (const group of days.values()) {
+    const tickets = group.filter((r) => r.match.listing_role !== 'kickoff')
+    tickets.sort((a, b) => number(a) - number(b) || compare(a.match.jc_id ?? '', b.match.jc_id ?? '') || compare(a.match_id, b.match_id))
+    tickets.forEach((t, i) => { t.match.list_seq = (i + 1) * 1000 })
+    tickets.sort(byTime)
+    const used = new Set(tickets.map((t) => t.match.list_seq))
+    for (const echo of group.filter((r) => r.match.listing_role === 'kickoff').sort(byTime)) {
+      const after = tickets.findIndex((t) => byTime(t, echo) > 0)
+      const prev = tickets[after < 0 ? tickets.length - 1 : after - 1]?.match.list_seq ?? 0
+      const next = tickets[after]?.match.list_seq
+      let seq = next == null ? prev + 500 : Math.floor((prev + next) / 2)
+      while (used.has(seq)) seq++
+      used.add(seq)
+      echo.match.list_seq = seq
+    }
+  }
+}
+
+export async function loadApi(dateFrom: string, dateTo: string, strategy: string, signal?: AbortSignal): Promise<SheetData> {
+  const byId = new Map<string, Row>()
+  let books: string[] | null = null
+  let asOf: string | null = null
+  let legacy = false
+  let offset = 0
+  for (;;) {
     const q = new URLSearchParams({ date_from: dateFrom, date_to: dateTo, scope: 'jingcai', strategy, include_live: 'none', limit: '200', offset: String(offset) })
+    if (asOf) q.set('as_of', asOf)
     let res: Response
     try {
-      res = await fetch(`${apiBase}/table/matches?${q}`)
+      res = await fetch(`${apiBase}/table/matches?${q}`, { signal })
     } catch {
       throw new Error('批量接口连接失败，请确认后端实例已启动')
     }
     if (!res.ok) throw new Error(`批量接口返回错误（HTTP ${res.status}）`)
-    const body = (await res.json()) as { items?: Raw[]; total?: number; books?: string[] }
-    if (offset === 0) apiBooks = Array.isArray(body.books) ? body.books : null
+    const body = (await res.json()) as {
+      items?: Raw[]; total?: number; limit?: number; next_offset?: number | null; books?: string[]
+      date_from?: string; date_to?: string; as_of?: string
+    }
+    signal?.throwIfAborted()
+    if ((body.date_from && body.date_from !== dateFrom) || (body.date_to && body.date_to !== dateTo)) {
+      throw new Error('返回的比赛与所选日期不符，请刷新。')
+    }
+    if (offset === 0) {
+      books = Array.isArray(body.books) ? body.books : null
+      asOf = body.as_of ?? null
+      legacy = body.next_offset === undefined
+    }
     if (!Array.isArray(body.items)) throw new Error('批量接口响应缺少 items')
-    rows.push(...body.items.map(mapApiRow))
-    if (typeof body.total !== 'number' || rows.length >= body.total || body.items.length === 0) break
+    for (const item of body.items) {
+      const row = mapApiRow(item)
+      byId.set(rowKey(row), row)
+    }
+    const fallback = offset + (body.limit ?? 200)
+    const next: number | null = body.next_offset !== undefined
+      ? body.next_offset
+      : typeof body.total === 'number' && fallback < body.total ? fallback : null
+    if (next === null) break
+    if (!Number.isSafeInteger(next) || next <= offset || !body.items.length) throw new Error('比赛分页异常，请刷新。')
+    offset = next
   }
-  return rows
+  const rows = [...byId.values()]
+  if (legacy && offset > 0) restoreLegacyOrder(rows)
+  rows.sort((a, b) => compare(listDay(a), listDay(b)) || (a.match.list_seq ?? 0) - (b.match.list_seq ?? 0) || compare(rowKey(a), rowKey(b)))
+  return { rows, books, asOf }
 }
 
-export async function loadRows(mode: DataMode, dateFrom: string, dateTo: string, strategy: string): Promise<Row[]> {
-  if (mode === 'mock') return mockRows()
-  const api = await loadApi(dateFrom, dateTo, strategy)
-  return mode === 'both' ? [...mockRows(), ...api] : api
+export async function loadRows(mode: DataMode, dateFrom: string, dateTo: string, strategy: string, signal?: AbortSignal): Promise<SheetData> {
+  if (mode === 'mock') return { rows: mockRows(), books: null, asOf: null }
+  const api = await loadApi(dateFrom, dateTo, strategy, signal)
+  return mode === 'both' ? { ...api, rows: [...mockRows(), ...api.rows] } : api
 }

@@ -105,8 +105,8 @@ def _items_in_span(db_path, client, date_from: str, date_to: str, **kw) -> list:
         while True:
             page = _table(client, date_from=a.isoformat(), date_to=b.isoformat(), offset=offset, **kw)
             items.extend(page["items"])
-            offset += page["count"]
-            if page["count"] == 0 or offset >= page["total"]:
+            offset = page["next_offset"]
+            if offset is None:
                 break
     return items
 

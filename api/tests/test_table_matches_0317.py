@@ -180,8 +180,8 @@ def test_hl_v02_config_and_real_only_baseline_counts(table):
             config = d
             assert d["count"] == len(d["items"])
             items.extend(d["items"])
-            offset += d["count"]
-            if d["count"] == 0 or offset >= d["total"]:
+            offset = d["next_offset"]
+            if offset is None:
                 break
     assert config is not None
     assert config["config_version"] == "hl_v0.3.1" and config["config"]["return_hl_water"] == "real_only"

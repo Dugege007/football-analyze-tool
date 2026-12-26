@@ -67,7 +67,9 @@ curl -s 'http://127.0.0.1:8787/table/matches?date_from=2026-06-01&date_to=2026-0
 | `books` | `["macau","crown","william","pinnacle"]` |
 | `config` | 生效口径：`result_visible_after_kickoff_hours=3`、`last_prematch_fresh_minutes=15`、`live_rule_1110="11:10"`、`baseline{method,group_by,sample,window_days,min_n,excludes}`、`kelly{...}`、`ah_line_convention`、`real_phases_calc` |
 | `data_sources` | `odds_snapshot` / `odds_timeline_seg` 表是否存在（现网都为 `false`）、旧表清单 |
-| `total` `limit` `offset` `count` | 分页 |
+| `total` / `limit` / `offset` | 按查询范围和原竞彩日计算的场数、分页上限、已跳过的原场数。即使 `total=0` 也请求首页，以显示区间外移入的比赛 |
+| `count` / `next_offset` | 本页展示行数（含改期回显）和下一页的原场偏移。末页为 `null`。旧接口缺少该字段时，按 `offset + limit < total` 翻页，不按累计行数判断 |
+| `daily_check_summary.n_matches` | 本页有核对原因的原场数。只计 `ticket`，每场每个原因各计一次。日报使用相同规则，按相同日期、范围和截止时刻对账 |
 | `items[]` | 每场一行（§4） |
 
 ## 4. 行结构（`format=nested`）
@@ -583,6 +585,8 @@ N5 快照强制 `rho_global` / `rho_league` / `rho_league_se` + 指纹 `rho=glob
 因为这个原因而没有赔率的格子，`cell_status_reason` 用 `schedule_postponed`、`schedule_cancelled` 或 `schedule_other`。悬停的中文改用这场的 `schedule_note`。格子里已经有盘口或赔率的不改。页面上这三格显示「推迟」「取消」「其他」，不显示成「无法获取」，也不留成看起来像没采到的空格。已经有完场比分的场次仍显示比分。
 
 列表有两处位置。`listing_role=ticket` 的一行留在原竞彩日，`list_date` 等于竞彩日，`list_seq` 按竞彩编号排。推迟后的开赛日历日晚于原定开赛日历日，并且这个新日历日落在查询区间里时，再给一行 `listing_role=kickoff`。它的 `list_date` 是新开赛的北京时间日历日，`row_id` 是原来的 `match_id` 加上 `#kickoff`，插在那一天按开赛时间应在的位置，不改那一天原有场次的先后。同一天内的推迟，例如日092 从 08:00 改到 09:00，只保留原竞彩日那一行。`daily_check_summary` 不把再列的那一行再计一次。
+
+区间内改期随原场分页，原竞彩日在区间外的回显只附在第一页。排位按整个查询区间计算。客户端按 `row_id` 去重后，依次按 `list_date`、`list_seq`、`row_id` 升序展示。同一 `match_id` 的两行都保留。
 
 这一竞彩日的规则临盘是否收齐，用 `app.schedule_status.jingcai_day_close_report`。默认看平博亚盘规则临盘。推迟、取消、其他这三类已经写在比赛行上的场次，缺临盘也不让整天失败。没有赛程状态、又没有临盘快照的场次仍然算缺。这个函数只读，不写库。
 

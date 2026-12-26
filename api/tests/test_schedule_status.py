@@ -143,6 +143,19 @@ def test_listing_keeps_original_order_and_echoes_on_the_new_day():
     assert "2026-11-07|六018" not in [it["row_id"] for it in only_later]
 
 
+def test_daily_check_deduplicates_ticket_reasons_and_ignores_echoes():
+    from app.table_matches import daily_check_summary
+
+    items = [
+        {"match_id": "A", "match": {"listing_role": "ticket", "daily_check": ["a", "a"]}},
+        {"match_id": "A", "match": {"listing_role": "ticket", "daily_check": ["a", "b"]}},
+        {"match_id": "B", "match": {"listing_role": "kickoff", "daily_check": ["b"]}},
+    ]
+    summary = daily_check_summary(items)
+    assert summary["n_matches"] == 1
+    assert summary["by_reason"] == {"a": 1, "b": 1}
+
+
 def test_same_day_postpone_is_not_listed_twice():
     items = ss.expand_listings([{
         "match_id": "2026-07-05|日092",

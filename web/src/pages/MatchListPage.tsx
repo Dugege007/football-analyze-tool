@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   message,
+  Alert,
   Button,
   Card,
   DatePicker,
@@ -16,7 +17,8 @@ import {
 } from 'antd'
 import type { ColumnsType } from 'antd/es/table'
 import dayjs, { type Dayjs } from 'dayjs'
-import { listMatches, type DataSource } from '../api/client'
+import { listMatches } from '../api/client'
+import { useLatestRequest } from '../api/useLatestRequest'
 import { renderJingcaiDateCell, useMatchDateMarks } from '../components/useMatchDateMarks'
 import { labelDataSource } from '../labels'
 import { formatScore } from '../api/formatScore'
@@ -109,10 +111,11 @@ export default function MatchListPage() {
   const navigate = useNavigate()
   const [date, setDate] = useState<Dayjs>(() => currentJingcaiDate())
   const [scope, setScope] = useState<string>('jingcai')
-  const [loading, setLoading] = useState(false)
-  const [items, setItems] = useState<MatchListItem[]>([])
-  const [source, setSource] = useState<DataSource>('mock')
-  const [error, setError] = useState<string | null>(null)
+  const dateText = date.format('YYYY-MM-DD')
+  const request = useCallback((signal: AbortSignal) => listMatches(dateText, scope, signal), [dateText, scope])
+  const { data, loading, error, retry } = useLatestRequest(request)
+  const items = data?.data.items ?? []
+  const source = data?.source
   const [showPicks, setShowPicks] = useState<boolean>(
     () => typeof localStorage !== 'undefined' && localStorage.getItem(SHOW_PICKS_KEY) === '1',
   )
@@ -132,27 +135,6 @@ export default function MatchListPage() {
       /* 浏览器禁止本地存储时只在本次页面内生效 */
     }
   }
-
-  useEffect(() => {
-    let cancelled = false
-    setLoading(true)
-    setError(null)
-    listMatches(date.format('YYYY-MM-DD'), scope)
-      .then((res) => {
-        if (cancelled) return
-        setItems(res.data.items)
-        setSource(res.source)
-      })
-      .catch((e: Error) => {
-        if (!cancelled) setError(e.message)
-      })
-      .finally(() => {
-        if (!cancelled) setLoading(false)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [date, scope])
 
   const columns: ColumnsType<MatchListItem> = [
     {
@@ -265,7 +247,6 @@ export default function MatchListPage() {
       picks: row.picks,
     }
   })
-  const dateText = date.format('YYYY-MM-DD')
   const msgAll = buildDailyMessage(dateText, messageMatches)
   const msgPending = buildDailyMessage(dateText, messageMatches, { onlyNotStarted: true, nowMs: now })
   const copyText = async (text: string | null, label: string) => {
@@ -290,9 +271,9 @@ export default function MatchListPage() {
             <HelpTip tip={'默认显示北京时间今天所属的竞彩日：北京时间 00:00 到 11:30 开赛的场次属于前一个竞彩日；有竞彩编号的场次以编号里的星期为准。\n同一竞彩日内按竞彩编号升序排列；没有编号的比赛排在最后，再按开赛时间排列。\n默认只看竞彩场。'} />
           </Title>
         </div>
-        <Tag color={source === 'api' ? 'success' : 'warning'}>
-          {labelDataSource(source)}
-        </Tag>
+        {source && <Tag color={source === 'api' ? 'success' : 'warning'}>
+          {source === 'mock' ? '模拟数据' : labelDataSource(source)}
+        </Tag>}
       </div>
 
       <Space wrap>
@@ -325,6 +306,7 @@ export default function MatchListPage() {
         />
       </Space>
 
+      {error && <Alert type="error" showIcon title={error} action={<Button size="small" onClick={retry}>重试</Button>} />}
       <Collapse
         size="small"
         items={[
@@ -332,16 +314,16 @@ export default function MatchListPage() {
             key: 'msg',
             label: (
               <span>
-                当日方向预览（{countBetMatches(messageMatches)} 场有方向）
+                当日方向预览{data && `（${countBetMatches(messageMatches)} 场有方向）`}
                 <HelpTip tip="只在页面上显示和复制，不会自动发送。「只复制未开赛」只复制当前时间还没有开赛的场次。" />
               </span>
             ),
             extra: (
               <Space size={8} onClick={(e) => e.stopPropagation()}>
-                <Button size="small" onClick={() => copyText(msgAll, '复制全部')}>
+                <Button size="small" disabled={!msgAll} onClick={() => copyText(msgAll, '复制全部')}>
                   复制全部
                 </Button>
-                <Button size="small" onClick={() => copyText(msgPending, '只复制未开赛')}>
+                <Button size="small" disabled={!msgPending} onClick={() => copyText(msgPending, '只复制未开赛')}>
                   只复制未开赛
                 </Button>
               </Space>
@@ -355,7 +337,7 @@ export default function MatchListPage() {
                   fontSize: 13,
                 }}
               >
-                <DailyMessagePreview matches={messageMatches} />
+                {data ? <DailyMessagePreview matches={messageMatches} /> : loading ? '正在加载赛程…' : '预览不可用'}
               </Paragraph>
             ),
           },
@@ -379,11 +361,7 @@ export default function MatchListPage() {
           dataSource={items}
           pagination={false}
           locale={{
-            emptyText: error ? (
-              <Empty description={error} />
-            ) : (
-              <Empty description="这一天正式库里还没有比赛数据。" />
-            ),
+            emptyText: data ? <Empty description={source === 'mock' ? '这一天没有模拟赛程。' : '所选日期和范围内没有比赛。'} /> : null,
           }}
           onRow={(row) => ({
             onClick: () => navigate(`/matches/${encodeURIComponent(row.id)}`),

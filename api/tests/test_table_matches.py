@@ -39,7 +39,9 @@ _BACKUP_DIR = _rp_env('BACKUP_DIR', _REPO_ROOT / 'backups' / 'football')
 
 
 import hashlib
+import json
 import sqlite3
+import subprocess
 import sys
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -140,18 +142,76 @@ def _items_over(client, date_from: str, date_to: str, **params):
     while cur <= end:
         win_to = min(end, cur + timedelta(days=tm.MAX_JINGCAI_DATE_SPAN_DAYS))
         offset = 0
-        total = None
         while True:
             d = _get(client, date_from=cur.isoformat(), date_to=win_to.isoformat(),
                      offset=offset, **params)
-            if total is None:
-                total = d["total"]
             items.extend(d["items"])
-            offset += d["count"]
-            if d["count"] == 0 or offset >= total:
+            offset = d["next_offset"]
+            if offset is None:
                 break
         cur = win_to + timedelta(days=1)
     return items
+
+
+def _listing_db(path, count, change):
+    """只建合成库，便于接口、命令行和网页使用同一批数据。"""
+    c = sqlite3.connect(path)
+    adb.apply_schema(c)
+    cols = {r[1] for r in c.execute("PRAGMA table_info(matches)")}
+    for name in ("kickoff_original", "kickoff_actual", "schedule_status"):
+        if name not in cols:
+            c.execute(f"ALTER TABLE matches ADD COLUMN {name} TEXT")
+    for n in range(1, count + 1):
+        _insert_match(c, f"2026-11-07|六{n:03}", scope="jingcai", date="2026-11-07",
+                      hour=18, kickoff_at="2026-11-07T18:00:00+08:00", jc_id=f"六{n:03}", goals=None)
+    if change:
+        uid, day = "2026-11-07|六002", "2026-11-07"
+        if change == "incoming":
+            uid, day = "2026-11-06|五001", "2026-11-06"
+            _insert_match(c, uid, scope="jingcai", date=day, hour=18,
+                          kickoff_at=f"{day}T18:00:00+08:00", jc_id="五001", goals=None)
+        actual = ("2026-11-07" if change == "same_day" else "2026-11-09") + "T19:00:00+08:00"
+        c.execute("UPDATE matches SET schedule_status='postponed', kickoff_original=kickoff_at,"
+                  " kickoff_actual=?, kickoff_at=? WHERE match_uid=?", (actual, actual, uid))
+    c.commit()
+    c.close()
+
+
+@pytest.mark.parametrize("count,change", [(201, "inside"), (201, "incoming"), (0, "incoming"),
+                                          (2, "same_day"), (199, None), (200, None), (201, None)])
+def test_listing_pages_and_daily_report(tmp_path, client, monkeypatch, count, change):
+    path = tmp_path / "listing.db"
+    _listing_db(path, count, change)
+    monkeypatch.setattr(adb, "DB_PATH", path)
+    args = dict(date_from="2026-11-07", date_to="2026-11-09", scope="jingcai",
+                as_of="2026-11-10T00:00:00+08:00", limit=200)
+    pages = [_get(client, offset=i, **args) for i in range(0, max(1, count), 200)]
+    rows = [it for page in pages for it in page["items"]]
+    expected = [f"2026-11-07|六{n:03}" for n in range(1, count + 1)]
+    if change in ("inside", "incoming"):
+        expected.append(("2026-11-07|六002" if change == "inside" else "2026-11-06|五001") + "#kickoff")
+    assert len(rows) == len(expected)
+    assert sorted(it["row_id"] for it in rows) == sorted(expected)
+    if change:
+        report = tmp_path / "report.json"
+        subprocess.run([sys.executable, str(ROOT / "scripts/daily_check_report.py"), "--db", str(path),
+                        "--from", args["date_from"], "--to", args["date_to"], "--scope", args["scope"],
+                        "--as-of", args["as_of"], "--json", str(report)], check=True, stdout=subprocess.PIPE)
+        daily = json.loads(report.read_text(encoding="utf-8"))
+        reasons = {"postpone_ts_unknown": 1} if change != "incoming" else {}
+        if change == "inside":
+            reasons["postpone_void_pending"] = 1
+        assert daily["n_matches"] == sum(p["daily_check_summary"]["n_matches"] for p in pages) == int(bool(reasons))
+        assert daily["by_reason"] == pages[0]["daily_check_summary"]["by_reason"] == reasons
+        assert daily["by_reason_matches"] == {k: ["2026-11-07|六002"] for k in reasons}
+        assert daily["n_rows"] == count
+    for i, page in enumerate(pages):
+        assert page["total"] == count and page["count"] == len(page["items"])
+        assert page["next_offset"] == (200 if not i and count > 200 else None)
+    rows.sort(key=lambda it: (it["match"]["list_date"], it["match"]["list_seq"], it["row_id"]))
+    assert [it["row_id"] for it in rows] == expected
+    if change == "incoming":
+        assert not _get(client, offset=400, **args)["items"]
 
 
 # ---------------------------------------------------------------- leakage

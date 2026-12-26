@@ -1,0 +1,27 @@
+import { useEffect, useState } from 'react'
+
+type Request<T> = (signal: AbortSignal) => Promise<T>
+type Result<T> = { request: Request<T>; attempt: number; data?: T; error?: string }
+
+/** 调用方用 useCallback 绑定查询条件。条件或重试次数变动的当次渲染即隐藏旧结果。 */
+export function useLatestRequest<T>(request: Request<T>) {
+  const [attempt, setAttempt] = useState(0)
+  const [result, setResult] = useState<Result<T>>()
+  const current = result?.request === request && result.attempt === attempt ? result : undefined
+
+  useEffect(() => {
+    const controller = new AbortController()
+    const { signal } = controller
+    request(signal).then(
+      (data) => {
+        if (!signal.aborted) setResult({ request, attempt, data })
+      },
+      (err: unknown) => {
+        if (!signal.aborted) setResult({ request, attempt, error: err instanceof Error ? err.message : String(err) })
+      },
+    )
+    return () => controller.abort()
+  }, [request, attempt])
+
+  return { loading: !current, data: current?.data, error: current?.error, retry: () => setAttempt((n) => n + 1) }
+}
