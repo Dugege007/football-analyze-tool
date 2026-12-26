@@ -6,10 +6,28 @@ import sqlite3
 import sys
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from app import team_pending as tp  # noqa: E402
+
+
+@pytest.fixture
+def limited_roster(tmp_path, monkeypatch):
+    """固定名册覆盖范围，避免包内名册升格新名称后，未知和未升格场景消失。"""
+    roster = tmp_path / "packaged-teams.csv"
+    roster.write_text(
+        "canonical,aliases,note,pending_confirm,promotion\n"
+        "切尔西,,,false,leisutiyu\n"
+        "AC米兰,,,false,leisutiyu\n"
+        "利兹联,,,false,leisutiyu\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(tp, "PACKAGED_TEAMS", roster)
+    for role, key in tp.ENV_PATHS.items():
+        monkeypatch.setenv(key, str(tmp_path / f"missing-{role}.csv"))
 
 
 def _files(tmp_path):
@@ -131,18 +149,20 @@ def test_packaged_chelsea_false_when_external_path_missing(tmp_path, monkeypatch
     assert tp.is_pending(None, None, idx, "曼彻斯特联") is False
     assert tp.reason(None, None, idx, "杜连斯") == "final_pending_confirm"
     assert tp.is_pending(None, None, idx, "杜连斯") is True
-    # 包内表不是全量名册：外部定稿缺失时，未收录的队名不标星。
-    assert tp.is_pending(None, None, idx, "町田泽维亚") is False
-    assert tp.reason(None, None, idx, "町田泽维亚") is None
+    # 实际包内表已收录该常用名及以下两个别名。不能只凭不标星推断已收录。
+    for name in ("町田泽维亚", "艾尔切队", "哥隆尼斯"):
+        assert tp.norm(name) in idx.known
+        assert tp.reason(None, None, idx, name) is None
+    unknown = "测试名册外球队甲"
+    assert tp.norm(unknown) not in idx.known
+    assert tp.reason(None, None, idx, unknown) is None
     assert "missing-final.csv" in caplog.text
 
 
-def test_authoritative_external_file_marks_unmapped(tmp_path, monkeypatch):
+def test_authoritative_external_file_marks_unmapped(tmp_path, monkeypatch, limited_roster):
     final = tmp_path / "teams.csv"
     final.write_text("canonical,aliases,note,pending_confirm\n切尔西,,,false\n杜连斯,,,true\n", encoding="utf-8")
     monkeypatch.setenv(tp.ENV_PATHS["final"], str(final))
-    monkeypatch.setenv(tp.ENV_PATHS["proposed"], str(tmp_path / "no-proposed.csv"))
-    monkeypatch.setenv(tp.ENV_PATHS["seed"], str(tmp_path / "no-seed.csv"))
     idx = tp.load_index()
     assert idx.authoritative is True
     assert tp.is_pending(None, None, idx, "切尔西") is False
@@ -150,10 +170,7 @@ def test_authoritative_external_file_marks_unmapped(tmp_path, monkeypatch):
     assert tp.reason(None, None, idx, "町田泽维亚") == "not_found"
 
 
-def test_formal_db_alias_and_pool_without_fail_closed(tmp_path, monkeypatch):
-    monkeypatch.setenv(tp.ENV_PATHS["final"], str(tmp_path / "missing-final.csv"))
-    monkeypatch.setenv(tp.ENV_PATHS["proposed"], str(tmp_path / "missing-proposed.csv"))
-    monkeypatch.setenv(tp.ENV_PATHS["seed"], str(tmp_path / "missing-seed.csv"))
+def test_formal_db_alias_and_pool_without_fail_closed(limited_roster):
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row
     conn.executescript(
@@ -277,15 +294,12 @@ def test_promoted_overlay_clears_name_proposed_had_marked_pending(tmp_path):
     assert tp.is_pending(None, None, overlaid, "萨尔茨堡") is False
 
 
-def test_unpromoted_db_canonical_stays_starred(tmp_path, monkeypatch):
+def test_unpromoted_db_canonical_stays_starred(tmp_path, monkeypatch, limited_roster):
     """竞彩原文写进规范名、又没有升格来源时必须标星。名称表里已经升格的常用名不标星。
 
-    艾尔切队、哥隆尼斯应标星。AC米兰、利兹联已在名称表升格，不标星。
+    本例的固定名册未收录艾尔切队、哥隆尼斯。AC米兰、利兹联已升格，不标星。
     同文字别名不能把未升格规范名消星。赛程和数据表走同一套判断。
     """
-    monkeypatch.setenv(tp.ENV_PATHS["final"], str(tmp_path / "missing-final.csv"))
-    monkeypatch.setenv(tp.ENV_PATHS["proposed"], str(tmp_path / "missing-proposed.csv"))
-    monkeypatch.setenv(tp.ENV_PATHS["seed"], str(tmp_path / "missing-seed.csv"))
     monkeypatch.setenv(tp.ENV_LEAGUE_FINAL, str(tmp_path / "missing-leagues.csv"))
     conn = sqlite3.connect(":memory:")
     conn.row_factory = sqlite3.Row

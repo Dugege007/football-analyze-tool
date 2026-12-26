@@ -1,16 +1,16 @@
 # football-analyze-tool
 
-> 竞彩足球亚盘分析工具链：本地只读 API + 多公司赔率定时采集 + 漏点补救 + 口径文档与影子台账。
-> A toolkit for Jingcai (China Sports Lottery) football Asian-handicap analysis: local read-only API, scheduled multi-bookmaker odds capture, gap rescue, and data-convention docs.
+> 竞彩足球亚盘分析工具链，包含本地 API、多公司赔率定时采集、漏点补救、口径文档与影子台账。
+> A toolkit for Jingcai football Asian-handicap analysis with a local API, scheduled odds capture, gap recovery and documented data conventions.
 
 ## 项目简介
 
 本仓库是作者足球分析工作流中**可公开的工具部分**：
 
-- **`api/`**：基于 FastAPI 的本地 API，读取 SQLite 库，提供赛程、盘口、预测、数据表（`/table/matches`）、策略回测等只读接口；
-- **`openclaw-gateway/`**：独立的 OpenClaw 入站网关（阶段 B1）。它只监听本机 `8790`，在 Bearer 校验通过后开放两条只读查询，与 `api/` 的路由和鉴权分开。本地运行方式见该目录的 `README.md`；
+- **`api/`** 使用 FastAPI 和 SQLite，提供赛程、盘口、预测、数据表与策略回测。`APP_READONLY=1` 时可查询已有记录，写方法（含发起验证、对比的 POST）返回 403。
+- **`openclaw-gateway/`** 是独立的 [B2 网关](docs/openclaw-gateway-b2.md)，默认监听本机 `8790`。通过 Bearer 校验后可查比赛列表和单场信息，也可创建和查询 `ping` 任务。任务记录写入独立 SQLite，不能借此启动采集。
 - **`web/`**：网页界面（Vite 与 React 构建），包含比赛列表、单场详情、预测结论、方案对比与多方案叠加曲线、赛前盘口与水位折线图（可选择博彩公司、横轴为对数刻度的距开赛时间）、数据表等页面，通过本地 API 取数；
-- **`scripts/live/`**：按竞彩日规则时点抓取多家公司（澳门、皇冠、威廉、平博、365、马会、竞彩等）赔率快照，只写研究副本库；附 as-of 补中盘、多日缺口扫描、补救队列 worker；
+- **`scripts/live/`** 按竞彩日抓取多家公司赔率快照，支持中盘补录、缺口扫描与入队补救。运行前先核对下方的写入目标。
 - **`docs/schema/`**：盘口阶段术语、漏点补救规则、as-of 补盘、赛果入库节奏、场次消歧、防泄漏铁律等口径文档与 DDL；
 - **`research/`**：影子方案台账与验收清单（不含任何实盘资金细节）。
 
@@ -18,7 +18,7 @@
 
 **公开什么、不公开什么**：框架代码、库表结构、采集与补救规则、方法论文档全部公开；**调好的参数、验证有效的方案组合、由真实数据派生的配置、预测结果不公开**。代码里原本写死的调参数值已移到 `config/strategy_params.json`（公开仓只给全 `null` 的模板），详见 [`docs/STRATEGY_PARAMS.md`](docs/STRATEGY_PARAMS.md)。
 
-**方法论一句话**：以「竞彩日」为时间轴，在固定规则时点（初盘 / 中盘 / 临盘 / 11:10 即时）记录多家公司的亚盘与欧赔快照，所有特征严格按「as-of 决策时点」取数、绝不使用决策时点之后的信息，用于亚盘方向预测的回测与影子验证。
+**盘口时点**　按竞彩日区分初盘、中盘和临盘。11:10 是抓取时间，只用响应中的 `opening` 补缺失初盘，不保存当时的即时价。历史记录保留。回测与影子验证按决策时点可获得的信息取数，详见[盘口阶段定义](docs/schema/v2_0-odds-phase-terminology.md)。
 
 > 本项目仅用于数据分析与研究，不构成任何投注建议。
 
@@ -27,7 +27,7 @@
 ```
 .
 ├── api/                    FastAPI 本地 API（app/、scripts/ 运维与导入脚本、tests/、config/）
-├── openclaw-gateway/       OpenClaw 入站网关（阶段 B1，本机 8790，不并入 api/）
+├── openclaw-gateway/       OpenClaw 入站网关（阶段 B2，本机 8790，不并入 api/）
 ├── web/                    网页界面（Vite + React + TypeScript；src/ 源码、.env.example 接口地址样例）
 ├── scripts/
 │   ├── live/               实时采集 live_capture、as-of 补中盘、gap-scan、rescue_queue/worker
@@ -84,18 +84,29 @@ cp config.example.env .env         # Windows: copy config.example.env .env
 
 用编辑器打开 `.env`，按每行注释填写（详见 `docs/SENSITIVE.md`）：
 
-- **数据库路径**：`APP_DB_PATH` 可以直接指向你自己电脑上每日备份出来的 `.db` 文件（建议写绝对路径，如 `D:/football/backups/app_2026-10-09.db`），同时设 `APP_READONLY=1` 以只读方式打开，避免误写备份；
-- **研究副本**：采集只写 `V2D3_DB_PATH` 指向的副本库，请复制一份**单独**的文件，不要与 `APP_DB_PATH` 相同；
+- **查看备份**　将 `APP_DB_PATH` 指向自己的备份，建议使用绝对路径，设置 `APP_READONLY=1`。样例已开启只读，未配置时 API 默认为可写。此开关约束 API，采集及维护脚本各有写入规则。
+- **采集演练**　使用独立的 `…/v2d3/app.db`，不能与主库是同一文件。样例已显式指定 `V2D3_DB_PATH=data/v2d3/app.db`。不要用已归档的研究库做演练。
 - **API Key**：跑实时采集需要 `FIVEDOLLAR_FOOTBALL_API_KEY`；只做健康检查可以先不填；
 - **`DUAL_WRITE_ODDS_ASIAN` 默认 0（关）**，请保持关闭。打开后采集入库脚本会直接拒绝运行。
 - **`PROJECT_RULE_ODDS_FROM_SNAPSHOT` 默认开启**：采集写入 snapshot 后，把平博＋澳门规则盘投影到 `odds_asian`／`odds_euro_home`（只补缺失行）。设为 `0` 即回退为只写 snapshot。说明见 `integrations/5dollar/live-capture.md`。
 - **策略参数（可选）**：只做 API 健康检查和采集不需要。要跑影子预测或 Dixon-Coles 模型时，`cp config/strategy_params.example.json config/strategy_params.json` 后填入你自己验证得到的数值（见 `docs/STRATEGY_PARAMS.md`）。
 
-所有 Python 入口启动时会自动读取仓库根目录的 `.env`（已存在的系统环境变量优先）。`.env` 已被 `.gitignore` 排除，**永远不要提交**。
+API 和 `live_capture.py` 自动读取根目录 `.env`，进程环境变量优先。网关和 `result_ingest.py` 直接读取进程环境。请勿提交 `.env`。
 
-> 还没有自己的库？可以生成一个演示库（两场虚构比赛）：
-> `cd api && python scripts/seed.py`（默认写 `api/data/app.db`；若该文件已存在需加 `--reset`，**切勿对自己的备份库执行**）。
-> 生成演示库时请把 `.env` 里的 `APP_READONLY` 临时设为 0。
+#### 确认实际写入目标
+
+| 入口 | 目标选择与限制 |
+|---|---|
+| [实时采集](integrations/5dollar/live-capture.md) | `ingest --db` 优先，其次取显式 `V2D3_DB_PATH`。未指定时，未合并用 `MA_API_ROOT/data/v2d3/app.db`，已合并用 `APP_DB_PATH`。合并条件是 `FORMAL_MERGED=1` 或存在 `MA_API_ROOT/data/FORMAL_MERGED.flag`。 |
+| [赛果入库](scripts/live/result_ingest.py) | 依次取 `--db`、进程内的 `V2D3_DB_PATH`、合并时的正式库或未合并时的部署副本。合并标记查正式库所在目录，也认 `FORMAL_MERGED=1`。在本机显式指定绝对路径。 |
+| [竞彩建场](api/scripts/build_jc_match_rows.py) | 同时支持上述两处合并标记，任一处存在或 `FORMAL_MERGED=1` 即视为已合并。显式副本路径仍优先于默认路径。 |
+| [调用写前检查的一次性脚本](api/app/formal_db.py) | `guard_write_target` 拒绝已归档的 `api/data/v2d3/app.db`。写正式库前先用 SQLite 备份接口完成备份，再为该次操作设置 `FORMAL_DB_BACKUP_DONE=1`。此检查仅适用于调用它的入口。 |
+
+以样例配置为例，即使检测到合并标记，`live_capture.py` 仍默认选择显式设置的副本。若未指定副本且已合并，它会选择正式库。启动前用 `check-config` 查看实际路径。
+
+> **生成演示库**　先将 `APP_DB_PATH` 指向一个全新、独立的文件，如 `data/demo.db`，确认进程环境未覆盖此设置。
+> 仅为生成演示数据临时设 `APP_READONLY=0`，在项目根目录执行 `python api/scripts/seed.py`。完成后恢复只读设置。
+> 已有文件请换路径。`--reset` 会在连接前删除目标，`APP_READONLY=1` 无法防止这一步。
 
 ### 3. 健康检查 + 采集 dry-run
 
@@ -106,25 +117,25 @@ cd api
 uvicorn app.main:app --host 127.0.0.1 --port 8787
 # 另开一个终端：
 curl -s http://127.0.0.1:8787/health
-# → {"ok":true,"version":"0.3.23","dual_write_odds_asian":false,"meta":{"db":"live","promoted":true,"readonly":true}}
+# 检查 ok、version 和 meta.readonly。/health 成功仅表明服务响应，不能确认数据库已就绪。
 ```
 
-**采集 dry-run**（不调任何 API、不写任何文件，只检查 key 是否配置、库路径与双写开关）：
+**采集配置自检**　在项目根目录执行，不请求外部接口，不写库。
 
 ```bash
 python scripts/live/live_capture.py check-config
 ```
 
-- 退出码 `0` = 可以开始采集；`2` = 尚未就绪，输出的 `hints` 会说明缺什么（例如「缺少 FIVEDOLLAR_FOOTBALL_API_KEY」）；
+- 退出码 `0` 表示已配置 key 且双写关闭。还需确认目标路径、文件是否存在以及写入权限。退出码 `2` 时查看 `hints`。
 - key 只显示 `set` / `missing`，**不会打印值**；
 - 未配置 key 时运行真正的采集命令（如 `plan`）会给出中文提示后退出，不会崩溃。
 
-配置好 key 与副本库之后：
+确认 key 与写入目标后，再按需执行以下命令。`plan` 和常驻采集会使用外部接口。
 
 ```bash
-python scripts/live/live_capture.py plan            # 刷新今天竞彩日的场次与目标时点（约 1–2 次 API 调用）
+python scripts/live/live_capture.py plan            # 联网刷新计划，也可能在目标库补列并更新赛程
 python scripts/live/live_capture.py status          # 列出目标（不调 API）
-python scripts/live/live_capture.py ingest --dry-run  # 入副本前预演（只读打开副本库）
+python scripts/live/live_capture.py ingest --dry-run  # 只读预演目标库的入库检查
 python scripts/live/live_capture.py ensure-daemon   # 常驻采集（每 60 秒检查一次，仅到点才调 API）
 ```
 
@@ -133,13 +144,14 @@ python scripts/live/live_capture.py ensure-daemon   # 常驻采集（每 60 秒�
 ### 4. 跑测试（可选）
 
 ```bash
-cd api && python -m pytest -q
+(cd api && python -m pytest -q -rs)
+python -m pytest -q -rs scripts
 ```
 
-以下测试会被自动标记为 skipped，并写明原因：
+在仓库根目录用 Bash 执行上面的两条命令。PowerShell 下先进入 `api` 运行 `python -m pytest -q -rs`，再回到根目录运行脚本测试。`-rs` 列出具体跳过原因。
 
-- 依赖真实库的回归测试（原因：「需要私有真实库/回归库」）：把你自己的库放到 `api/data/app.db`、`api/data/v2d3/app.db` 后会正常执行；
-- 依赖调好参数的测试（原因：「strategy params not configured」）：填好 `config/strategy_params.json` 后会执行。
+- [API](api/tests/conftest.py) 和[脚本](scripts/conftest.py)的私有回归清单默认跳过。即使仓库内存在 `api/data/app.db` 或 `api/data/v2d3/app.db`，也不会据此启用这些用例。请勿放入正式库来解除跳过。
+- 缺少私有策略参数、平台工具或权限的用例单列。Windows 无法创建文件符号链接时，目录联接仍独立验证，文件符号链接需在支持的环境另测。
 
 ### 5. 由你自己的数据生成的配置（可选）
 
@@ -161,8 +173,8 @@ cd api && python -m pytest -q
 在仓库根目录的 `.env` 文件中设置 `APP_DB_PATH`，让后端读取你自己的数据库：
 
 - 可以指向你每日备份出来的数据库文件，例如 `APP_DB_PATH=D:/football/current/app_latest.db`（Windows 路径建议使用正斜杠）。
-- 指向备份文件时，请同时设置 `APP_READONLY=1`。这样数据库会以只读方式打开，所有写入请求都会被拒绝，不会改动你的备份。
-- 如果暂时没有自己的数据库，可以先运行 `python api/scripts/seed.py` 生成一个演示数据库（默认位置为 `api/data/app.db`）。
+- 指向备份文件时，请设置 `APP_READONLY=1`，并检查服务返回的 `meta.readonly`。另行启动的脚本按上表独立核对。
+- 没有自己的数据库时，可按上面的演示库步骤生成新文件，并让 API 读取同一路径。
 
 ### 第二步：启动后端接口（终端一）
 
@@ -231,7 +243,8 @@ npm run dev
 | 防泄漏铁律 | `docs/schema/v2_0-as-of-betting-iron-rules.md`、`research/shadow-ledger/acceptance-leakage-checklist.md` |
 | 本地 API 接口速查 | `api/README.md` |
 | OpenClaw 网关阶段 B0 骨架 | `docs/openclaw-gateway-b0.md` |
-| OpenClaw 网关阶段 B1 读适配 | `docs/openclaw-gateway-b1.md`、`openclaw-gateway/README.md` |
+| OpenClaw 网关阶段 B1 读适配 | `docs/openclaw-gateway-b1.md` |
+| OpenClaw 网关阶段 B2 任务与本地运行 | [B2 约定](docs/openclaw-gateway-b2.md)、[运行说明](openclaw-gateway/README.md) |
 
 ## 许可证
 

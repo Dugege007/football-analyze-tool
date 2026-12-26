@@ -589,15 +589,31 @@ def test_ingest_refuses_formal_hardlink_without_writing(env, monkeypatch):
     assert _sha256(prod) == before
 
 
-def test_ingest_symlink_uses_resolved_formal_path(env, monkeypatch):
-    """符号链接在解析后等于正式库：未合并拒绝，合并后视为授权路径。dry_run 不改文件。"""
+@pytest.mark.parametrize("alias", ["symlink", "junction"] if os.name == "nt" else ["symlink"])
+def test_ingest_symlink_uses_resolved_formal_path(env, monkeypatch, alias):
+    """文件符号链接和 Windows 目录联接均应按解析后的目标判定写入权限。"""
     tmp, replica = env
     prod = tmp / "formal" / "app.db"
     prod.parent.mkdir()
     shutil.copy(replica, prod)
-    link = tmp / "by-link" / "app.db"
-    link.parent.mkdir()
-    link.symlink_to(prod)
+    if alias == "junction":
+        # 普通 Windows 用户也能创建目录联接。与文件符号链接分开报告。
+        subprocess.run(
+            ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+             "New-Item -ItemType Junction -Path by-junction -Target (Resolve-Path formal).Path -ErrorAction Stop"],
+            cwd=tmp, check=True, capture_output=True, timeout=30,
+        )
+        link = tmp / "by-junction" / prod.name
+    else:
+        link = tmp / "by-link" / prod.name
+        link.parent.mkdir()
+        try:
+            link.symlink_to(prod)
+        except OSError as exc:
+            if os.name == "nt" and exc.winerror == 1314:
+                pytest.skip("Windows 当前用户无创建文件符号链接的权限（1314）")
+            raise
+    assert link.resolve(strict=True) == prod.resolve()
     monkeypatch.setattr(lc, "PROD_DB", prod.resolve())
     monkeypatch.setattr(lc, "_FORMAL_MERGED", False)
     before = _sha256(prod)
@@ -610,7 +626,7 @@ def test_ingest_symlink_uses_resolved_formal_path(env, monkeypatch):
     allowed = lc.ingest("2026-10-08", link, dry_run=True)
     assert allowed["dry_run"] is True and allowed["db"] == str(prod.resolve())
     assert _sha256(prod) == before
-    # 解析后的符号链接就是正式替身：真实写入落在同一 inode，不另建一份库。
+    # 解析后的路径就是正式库替身，真实写入不得另建一份库。
     wrote = lc.ingest("2026-10-08", link, create_missing_matches=True)
     assert wrote["written"] > 0 and wrote["db"] == str(prod.resolve())
     assert os.path.samefile(link, prod)
@@ -673,7 +689,7 @@ def test_ingest_rolls_back_uncommitted_odds_when_close_refresh_raises(env, monke
 
 
 def test_killed_subprocess_discards_uncommitted_ingest(env):
-    """子进程在未提交的入库事务里被 SIGKILL。不跑 except/rollback，重开后临时库应完整且没有半写。"""
+    """在入库事务中直接终止子进程，不跑 except/rollback，重开后临时库应完整且没有半写。"""
     tmp, db = env
     p = _plan()
     key = "2026-10-08|四001|close|rule"
@@ -703,8 +719,14 @@ def test_killed_subprocess_discards_uncommitted_ingest(env):
         "lc.D_STAGE, lc.D_PLAN, lc.D_STATE = stage, plan, state\n"
         "lc.D_LOG, lc.D_BAK, lc.D_SUM, lc.LIVE = log, bak, summary, db.parent.parent\n"
         "def boom(conn, writes, now=None):\n"
-        "    if not writes:\n"
+        "    if not writes or not conn.in_transaction:\n"
         "        raise SystemExit(2)\n"
+        "    changed = conn.execute(\"SELECT water_home FROM odds_snapshot \"\n"
+        "                           \"WHERE book='macau' AND market='asian' AND point='close'\").fetchone()\n"
+        "    if not changed or changed[0] != lc.hk(1.97):\n"
+        "        raise SystemExit(4)\n"
+        "    if os.name == 'nt':\n"
+        "        os._exit(73)  # Windows 无 SIGKILL，直接退出，不运行清理逻辑\n"
         "    os.kill(os.getpid(), signal.SIGKILL)\n"
         "import app.market_settle as ms\n"
         "ms.refresh_after_close_writes = boom\n"
@@ -722,7 +744,8 @@ def test_killed_subprocess_discards_uncommitted_ingest(env):
         text=True,
         timeout=60,
     )
-    assert proc.returncode == -signal.SIGKILL, proc.stderr
+    expected = 73 if os.name == "nt" else -signal.SIGKILL
+    assert proc.returncode == expected, proc.stderr
     conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
     try:
         assert conn.execute("PRAGMA integrity_check").fetchone()[0] == "ok"

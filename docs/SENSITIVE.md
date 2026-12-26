@@ -98,12 +98,12 @@
 
 | 项 | 说明 |
 |---|---|
-| 变量 | `APP_DB_PATH`（API 主库）、`V2D3_DB_PATH`（研究副本，采集只写这里） |
+| 变量 | `APP_DB_PATH` 指定 API 库。`V2D3_DB_PATH` 可显式指定采集目标。 |
 | 来源 | 你自己的库；可直接指向你电脑上每日备份出来的 `.db` 文件 |
-| 建议 | 指向备份库时设置 `APP_READONLY=1`；副本库请复制一份单独文件，不要与 `APP_DB_PATH` 相同（采集脚本会拒绝写现网库） |
+| 建议 | 用 API 查备份时设 `APP_READONLY=1`。实时采集单独选库，合并后未指定副本时默认写正式库。演练用独立副本，按 [README](../README.md) 核对脚本入口、合并标记和写前保护。 |
 | 为什么不进仓库 | 库内含个人的预测、注单与历史赔率整理结果，属于私人数据；体积也大 |
 
-## 10. OpenClaw 网关令牌（阶段 B0／B1）
+## 10. OpenClaw 网关令牌（阶段 B0 至 B2）
 
 | 项 | 说明 |
 |---|---|
@@ -113,7 +113,7 @@
 | 示例 | `openclaw-gateway/openclaw-gateway.env.example` 把该变量留空，可以提交 |
 | 禁止 | 不要把真实令牌写进 Git、Nginx 配置、systemd 单元或聊天记录 |
 
-生成示例：`python -c 'import secrets; print(secrets.token_hex(32))'`。阶段 B1 沿用同一套令牌，不新增口令。详细行为见 `docs/openclaw-gateway-b0.md` 与 `docs/openclaw-gateway-b1.md`。
+生成示例：`python -c 'import secrets; print(secrets.token_hex(32))'`。B2 沿用原有令牌，支持两条比赛只读查询和 `ping` 任务的创建与查询。任务记录放在独立数据库，见 [B2 说明](openclaw-gateway-b2.md)。
 
 ## 11. GitHub（仅贡献者需要）
 

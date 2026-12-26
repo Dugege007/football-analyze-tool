@@ -199,11 +199,14 @@ def test_daemon_single_instance_lock(tmp_path):
     db = mkdb(tmp_path)
     out = tmp_path / "out"
     out.mkdir()
-    f = open(out / "daemon.lock", "w")
-    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    p = subprocess.run([sys.executable, R.__file__, "daemon", "--db", db, "--out-dir", str(out)],
-                       capture_output=True, text=True, timeout=30,
-                       env={"FIVEDOLLAR_FOOTBALL_API_KEY": "test", "PATH": "/usr/bin:/bin"})
+    with (out / "daemon.lock").open("w") as f:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        # 子进程使用独立环境，显式约定中文诊断的编码，不依赖父进程的 UTF-8 模式。
+        p = subprocess.run(
+            [sys.executable, R.__file__, "daemon", "--db", db, "--out-dir", str(out)],
+            capture_output=True, encoding="utf-8", timeout=30,
+            env={"FIVEDOLLAR_FOOTBALL_API_KEY": "test", "PATH": "/usr/bin:/bin", "PYTHONIOENCODING": "utf-8"},
+        )
     assert p.returncode != 0 and "已有一份" in p.stderr
 
 
