@@ -1,6 +1,11 @@
 import { HelpTip, LabelWithHelp } from '../components/HelpTip'
+import { Link } from 'react-router-dom'
+import { fetchHealthMeta } from '../api/dataSource'
+import { useLatestRequest } from '../api/useLatestRequest'
+import { runPath } from '../api/validationHistory'
 import { useCallback, useEffect, useState } from 'react'
 import {
+  Alert,
   Button,
   Card,
   Form,
@@ -47,6 +52,8 @@ export default function SchemeFactoryPage() {
   const [validatingId, setValidatingId] = useState<number | null>(null)
   const [lastValidate, setLastValidate] = useState<ValidationRunResponse | null>(null)
   const [form] = Form.useForm()
+  const health = useLatestRequest(fetchHealthMeta)
+  const locked = health.loading || !!health.error || health.data?.readonly === true
 
   const refresh = useCallback(async () => {
     setLoading(true)
@@ -66,6 +73,7 @@ export default function SchemeFactoryPage() {
   }, [refresh])
 
   const onCompose = async () => {
+    if (locked) return
     try {
       const v = await form.validateFields()
       setComposing(true)
@@ -88,6 +96,7 @@ export default function SchemeFactoryPage() {
   }
 
   const onValidate = async (row: StrategyDef) => {
+    if (locked) return
     setValidatingId(row.id)
     try {
       const run = await validateStrategy(row.id, {
@@ -162,6 +171,7 @@ export default function SchemeFactoryPage() {
           size="small"
           type="primary"
           loading={validatingId === r.id}
+          disabled={locked}
           onClick={() => void onValidate(r)}
         >
           验证
@@ -177,7 +187,10 @@ export default function SchemeFactoryPage() {
           方案工场
           <HelpTip tip="可以列出方案、选模板生成新版本、做验证（复用缓存的结果或新建验证）。不影响现网的默认方案 CFFXDJ_5_V3。这里生成的方案默认是影子状态，只用于工场试跑。" />
         </Title>
+        <Link to="/validate">按编号核对历史验证</Link>
       </div>
+      {health.error && <Alert type="error" title="无法确认接口写入状态" action={<Button onClick={health.retry}>重试</Button>} />}
+      {health.data?.readonly && <Alert showIcon type="info" title="只读实例可查看历史记录，不能生成方案或新建验证。" />}
 
       <Card
         size="small"
@@ -225,7 +238,7 @@ export default function SchemeFactoryPage() {
             <Input style={{ width: 140 }} placeholder="可选" />
           </Form.Item>
           <Form.Item>
-            <Button type="primary" loading={composing} onClick={() => void onCompose()}>
+            <Button type="primary" loading={composing} disabled={locked} onClick={() => void onCompose()}>
               生成方案
             </Button>
           </Form.Item>
@@ -242,7 +255,8 @@ export default function SchemeFactoryPage() {
               {labelReused(lastValidate.reused) ?? '-'}
             </Tag>
             <Text>
-              验证记录 #{lastValidate.id} · 方案定义 #{lastValidate.strategy_def_id} · 状态{' '}
+              <Link to={runPath(lastValidate.id)}>验证记录 #{lastValidate.id} · 逐场对账</Link>
+              {' '}· 方案定义 #{lastValidate.strategy_def_id} · 状态{' '}
               {labelRunStatus(lastValidate.status)}
             </Text>
           </Space>

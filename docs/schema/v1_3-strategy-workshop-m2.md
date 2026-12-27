@@ -59,6 +59,6 @@
 - `GET /strategies/{key}/versions`
 - `POST /strategies/{id}/validate` → 创建 run（可影子）
 - `GET /strategies/runs/{run_id}`
-- `GET /strategies/runs/{run_id}/cache`
+- `GET /strategies/runs/{run_id}/cache`，现支持[按编号翻页与逐场对账](validation-history.md)。
 
 实现侧：可只挂 stub（空列表 / 占位 run）；**完整 validate 编排 OUT OF SCOPE（M3）**。

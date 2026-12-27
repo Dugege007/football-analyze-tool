@@ -1,0 +1,71 @@
+.validation-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.validation-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.validation-facts,
+.validation-checks {
+  display: grid;
+  gap: 12px 24px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 0 0 12px;
+}
+
+.validation-facts dt,
+.validation-page details {
+  color: #52647a;
+}
+
+.validation-facts dd {
+  margin: 2px 0 0;
+}
+
+.validation-page details summary {
+  color: #155bb5;
+  cursor: pointer;
+}
+
+.validation-wide {
+  grid-column: 1 / -1;
+}
+
+.validation-checks {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  margin: 0;
+}
+
+.validation-checks > div {
+  border-left: 3px solid #d6e4ff;
+  padding-left: 14px;
+}
+
+.validation-checks strong {
+  display: block;
+  font-size: 22px;
+}
+
+.validation-checks .ant-tag {
+  margin-left: 8px;
+}
+
+.validation-page .ant-alert {
+  margin-block: 8px;
+}
+
+@media (max-width: 640px) {
+  .validation-checks,
+  .validation-facts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}

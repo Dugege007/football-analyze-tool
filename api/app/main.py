@@ -2532,6 +2532,8 @@ def _validate_or_reuse(
     sim = bt.simulate(prep["bets"], rules=prep["rules"], strategy_order=[def_row["strategy_key"]])
     summary = _single_summary(prep, sim, settle_book=settle_book, scope=scope,
                               strategy_key=def_row["strategy_key"], params=params)
+    # 保存当次方案版本。历史 GET 不依赖后来编辑过的方案定义。
+    summary["strategy_version"] = def_row["version"]
     cache_rows = _cache_rows_from_entries(
         sim["entries"], settle_book,
         settlement_version=prep.get("settlement_version"),
@@ -3103,6 +3105,8 @@ def start_strategy_validate(
 
 @app.get("/strategies/runs/{run_id}")
 def get_strategy_run(run_id: int = PathParam(..., ge=1)) -> dict:
+    if run_id > 2**63 - 1:
+        raise HTTPException(404, "run not found")
     conn = get_conn()
     try:
         row = conn.execute(
@@ -3111,8 +3115,15 @@ def get_strategy_run(run_id: int = PathParam(..., ge=1)) -> dict:
         if not row:
             raise HTTPException(404, "run not found")
         out = _validation_run_row(row)
-        d = conn.execute("SELECT strategy_key FROM strategy_defs WHERE id = ?", (row["strategy_def_id"],)).fetchone()
-        out["strategy_key"] = d["strategy_key"] if d else None
+        stored = _loads_obj(row["summary_json"])
+        stored = stored if isinstance(stored, dict) else {}
+        # 兼容层会派生覆盖率、补零等。供核对页区分原值和兼容值。
+        out["stored_summary_fields"] = sorted(k for k, v in stored.items() if v is not None)
+        d = conn.execute("SELECT strategy_key, version FROM strategy_defs WHERE id = ?",
+                         (row["strategy_def_id"],)).fetchone()
+        out["strategy_key"] = stored.get("strategy_key") or (d["strategy_key"] if d else None)
+        out["strategy_version"] = stored.get("strategy_version") or (d["version"] if d else None)
+        out["version_source"] = "summary" if stored.get("strategy_version") else ("definition" if d else None)
         out["leak_suspect"] = _leak.leak_suspect_for(out["strategy_key"])  # 0.3.20
         return out
     finally:
@@ -3123,22 +3134,29 @@ def get_strategy_run(run_id: int = PathParam(..., ge=1)) -> dict:
 def get_strategy_run_cache(
     run_id: int = PathParam(..., ge=1),
     limit: int = Query(500, ge=1, le=5000),
+    offset: int = Query(0, ge=0, le=2**63 - 1),
 ) -> dict:
+    if run_id > 2**63 - 1:
+        raise HTTPException(404, "run not found")
     conn = get_conn()
     try:
+        # 同一读事务内统计和取页，避免同时清理缓存时总数与当页不符。
+        conn.execute("BEGIN")
         run = conn.execute(
             "SELECT id, settle_book FROM strategy_validation_runs WHERE id = ?", (run_id,)
         ).fetchone()
         if not run:
             raise HTTPException(404, "run not found")
+        total = conn.execute("SELECT COUNT(*) FROM strategy_validation_cache WHERE run_id = ?",
+                             (run_id,)).fetchone()[0]
         rows = conn.execute(
             """
             SELECT * FROM strategy_validation_cache
             WHERE run_id = ?
             ORDER BY id
-            LIMIT ?
+            LIMIT ? OFFSET ?
             """,
-            (run_id, limit),
+            (run_id, limit, offset),
         ).fetchall()
         items = []
         for r in rows:
@@ -3160,7 +3178,9 @@ def get_strategy_run_cache(
                     "row_fingerprint": r["row_fingerprint"],
                 }
             )
-        return {"run_id": run_id, "items": items}
+        end = offset + len(items)
+        return {"run_id": run_id, "items": items, "total": total, "count": len(items),
+                "limit": limit, "offset": offset, "next_offset": end if end < total else None}
     finally:
         conn.close()
 

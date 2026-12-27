@@ -90,7 +90,7 @@ function basisSplit(
 }
 
 /** 不可评估原因：每行「缺平博数据 2（报价过旧 1、无报价 1）」；四个主原因恒列，其它原因附后 */
-export function notEvaluableLines(summary: Record<string, unknown> | null | undefined): string[] | null {
+export function notEvaluableLines(summary: Record<string, unknown> | null | undefined, positiveOnly = false): string[] | null {
   const by = summary?.n_not_evaluable_by_reason
   if (!isObj(by)) return null
   const sub = isObj(summary?.n_not_evaluable_by_subreason)
@@ -99,7 +99,8 @@ export function notEvaluableLines(summary: Record<string, unknown> | null | unde
   const extra = Object.keys(by).filter(
     (k) => !NOT_EVALUABLE_REASON_ORDER.includes(k) && typeof by[k] === 'number' && (by[k] as number) > 0,
   )
-  const keys = [...NOT_EVALUABLE_REASON_ORDER, ...extra]
+  const keys = [...NOT_EVALUABLE_REASON_ORDER, ...extra].filter(k => !positiveOnly || Number(by[k]) > 0)
+  if (!keys.length) return null
   return keys.map((k) => {
     const n = typeof by[k] === 'number' ? (by[k] as number) : 0
     const subs = isObj(sub[k]) ? Object.entries(sub[k] as Record<string, unknown>) : []

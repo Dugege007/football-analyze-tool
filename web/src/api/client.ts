@@ -481,6 +481,12 @@ export async function compareStrategies(
 /** 只读：按编号读已有验证记录（GET，不新建任何记录） */
 export interface ValidationRunDetail {
   id: number
+  strategy_key?: string | null
+  strategy_version?: string | null
+  version_source?: 'summary' | 'definition' | null
+  stored_summary_fields?: string[]
+  params?: Record<string, unknown>
+  run_fingerprint?: string | null
   strategy_def_id?: number | null
   run_label?: string | null
   scope?: string | null
@@ -492,9 +498,11 @@ export interface ValidationRunDetail {
   error_text?: string | null
 }
 
-export async function getValidationRun(runId: number, base = '/api'): Promise<ValidationRunDetail> {
-  const res = await fetch(`${base}/strategies/runs/${encodeURIComponent(String(runId))}`)
-  if (res.status === 404) throw new Error(`没有编号 ${runId} 的验证记录`)
+export async function getValidationRun(runId: number, base = '/api', signal?: AbortSignal): Promise<ValidationRunDetail> {
+  const res = await fetch(`${base}/strategies/runs/${encodeURIComponent(String(runId))}`, { signal })
+  if (res.status === 404) throw new Error(`未找到验证记录 #${runId}。`)
   if (!res.ok) throw new Error(`读取验证记录失败（HTTP ${res.status}）`)
-  return (await res.json()) as ValidationRunDetail
+  const run = (await res.json()) as ValidationRunDetail
+  if (run.id !== runId) throw new Error('返回的验证编号不符。')
+  return run
 }

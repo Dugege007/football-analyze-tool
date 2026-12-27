@@ -1,5 +1,7 @@
 import { LabelWithHelp } from '../components/HelpTip'
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
+import { runPath } from '../api/validationHistory'
 import { Button, Card, Empty, InputNumber, Space, Table, Tag, Tooltip, Typography, message } from 'antd'
 import { getValidationRun, type ValidationRunDetail } from '../api/client'
 import { apiBase } from '../api/dataSource'
@@ -78,7 +80,7 @@ export default function RunViewer() {
           dataSource={runs}
           scroll={{ x: true }}
           columns={[
-            { title: '编号', dataIndex: 'id', width: 64 },
+            { title: '编号', width: 86, render: (_, r) => <Link to={runPath(r.id)}>#{r.id}</Link> },
             {
               title: '方案',
               width: 200,

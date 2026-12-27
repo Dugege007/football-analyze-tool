@@ -1,4 +1,6 @@
 import { HelpTip, LabelWithHelp } from '../components/HelpTip'
+import { Link } from 'react-router-dom'
+import { runPath } from '../api/validationHistory'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Alert,
@@ -619,11 +621,11 @@ export default function ComparePage() {
       width: 140,
       render: (_, r) => {
         if (r.kind === 'source') return ''
-        if (r.kind === 'stack') return '实时'
+        if (r.kind === 'stack') return '实时叠加 · 未保存'
         const reusedLabel = labelReused(r.reused)
         return r.run_id != null ? (
           <Text>
-            #{r.run_id}
+            <Link to={runPath(r.run_id)}>#{r.run_id}</Link>
             {reusedLabel ? (
               <Tag color={r.reused ? 'blue' : undefined} style={{ marginLeft: 4 }}>
                 {reusedLabel}
