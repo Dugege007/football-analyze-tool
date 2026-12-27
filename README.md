@@ -20,6 +20,8 @@
 
 **盘口时点**　按竞彩日区分初盘、中盘和临盘。11:10 是抓取时间，只用响应中的 `opening` 补缺失初盘，不保存当时的即时价。历史记录保留。回测与影子验证按决策时点可获得的信息取数，详见[盘口阶段定义](docs/schema/v2_0-odds-phase-terminology.md)。
 
+**复核预测**　在方案页或对比页点击验证编号，可[打开已有记录并逐场对账](docs/schema/validation-history.md)。用[时点核对命令](docs/schema/prediction-evidence.md)区分前向证据和回放，再按[月度对照示例](docs/schema/monthly-validation.md)复核两条冻结规则。导入预测与生成影子默认只追加，重导前先用 `--dry-run` 核对范围。
+
 > 本项目仅用于数据分析与研究，不构成任何投注建议。
 
 ## 目录说明
