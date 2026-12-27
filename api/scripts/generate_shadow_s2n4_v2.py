@@ -116,12 +116,15 @@ def _asof_inputs(match: dict, clock: dict, key: str, quotes: dict, now: datetime
     deadline = timing.timestamp(clock["decision_at"])
     if not deadline:
         return {}, [], "decision_time_missing"
+    cutoff = min(now, deadline)
     asian, used = {}, []
     for book, phase in timing.ASOF_INPUTS[key]:
         q = quotes.get((book, phase))
         if not q:
             return {}, [], "quote_missing"
-        problem = timing.quote_problem(q, min(now, deadline))
+        if q["origin"] == "api_opening":
+            q = {**q, "witness": timing.opening_witness(quotes, book, cutoff)}
+        problem = timing.quote_problem(q, cutoff)
         if problem:
             return {}, [], problem
         if phase == "close" and timing.timestamp(q["target_at"]) != deadline:
@@ -166,7 +169,9 @@ def build_asof(conn, now: datetime) -> dict:
                 row["stake"] = 0
             reasons = json.loads(row["rationale_json"])
             snap = next(x["feature_snapshot"] for x in reasons if isinstance(x, dict) and "feature_snapshot" in x)
-            live = all(q["origin"] == "live" for q in used)
+            live = all(q["origin"] in ("live", "api_opening") for q in used)
+            if any(q["origin"] == "api_opening" for q in used):
+                snap.update(open_basis="api_opening", usable_at_close=True)
             snap.update(strategy_version=timing.ASOF_VERSION, config_fingerprint=config,
                         odds_source="live" if live else "hist", decided_channel="rule",
                         decided_point="close", water_rule=V2_WATER_RULE, sign_convention="negative_home_gives")

@@ -260,3 +260,57 @@ def test_conflicting_csv_rows_are_counted_once_and_formal_target_is_guarded(samp
     assert "备份" in command(CSV, *args, ok=False)
     assert command(CSV, *args, "--dry-run")["reimported"] == 1
     assert sample.execute("SELECT direction FROM predictions").fetchone()[0] == "主"
+
+
+def _official_open(conn, monkeypatch, *, fetched="11:10"):
+    # 直接使用采集端的构造器，不模拟一个生产中不存在的开盘时刻。
+    from pathlib import Path
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2] / "scripts" / "live"))
+    from live_capture import open_fill_vals
+
+    row = open_fill_vals({"_match_id": 1, "book": "crown", "market": "asian",
+                          "fetched_at": DAY + "T" + fetched + ":00+08:00", "orientation": "same",
+                          "open_line_api": -0.25, "open_home": 2.05, "open_away": 2.04})
+    assert row["recorded_at"] is None
+    conn.execute("DELETE FROM odds_snapshot WHERE book='crown' AND point='open'")
+    conn.execute(f"INSERT INTO odds_snapshot ({','.join(row)}) VALUES ({','.join('?' for _ in row)})",
+                 tuple(row.values()))
+
+
+def test_official_opening_keeps_unknown_time_and_requires_same_book_witness(sample, monkeypatch):
+    _official_open(sample, monkeypatch)
+    # 另一家已采到的报价、自己稍后才会取得的临盘，都不能证明此刻该公司有报价。
+    at = datetime.fromisoformat(DAY + "T18:57:00+08:00")
+    previous = shadow.build_asof(sample, at)
+    assert previous[N4]["excluded"] == {1: "open_time_unknown_after_decision_possible"}
+    sample.execute("""
+        INSERT INTO odds_snapshot(match_id,book,channel,market,point,line,recorded_at,source,extras_json)
+        VALUES(1,'crown','rule','asian','mid',-2.5,?,'5df_live',?)
+    """, (at.isoformat(), json.dumps({"capture": "own", "odds_source": "live",
+                                      "fetched_at": at.isoformat(), "orientation": "same"})))
+    projected = shadow.build_asof(sample, at)
+    assert projected[N4]["rows"][0]["direction"] == "客"
+    freeze_day(sample, DAY)
+    for key in (S2, N4):
+        pred = dict(sample.execute("SELECT * FROM predictions WHERE strategy=?", (key,)).fetchone())
+        match = dict(sample.execute("SELECT * FROM matches WHERE id=1").fetchone())
+        audit = evidence.inspect_prediction({**match, **pred}, DAY + "T22:10:00+08:00")
+        assert audit["classification"] == "replay" and "open_time_unknown" in audit["issues"]
+        q = next(q for q in audit["evidence"]["quotes"] if q["origin"] == "api_opening")
+        assert q["recorded_at"] is None and q["line"] == -0.25
+        assert q["fetched_at"] == DAY + "T11:10:00+08:00"
+        assert q["witness"]["point"] == "mid" and q["witness"]["fetched_at"] == at.isoformat()
+        assert "line" not in q["witness"]
+    # 佐证只证明当时有报价，不能参与方向或取代初盘值。
+    sample.execute("UPDATE odds_snapshot SET line=4.25 WHERE book='crown' AND point='mid'")
+    assert shadow.build_asof(sample, at) == projected
+
+
+def test_official_open_retrieved_after_deadline_is_unusable(sample, monkeypatch):
+    _official_open(sample, monkeypatch, fetched="19:01")
+    later = datetime.fromisoformat(DAY + "T23:45:00+08:00")
+    out = shadow.build_asof(sample, later)
+    for key in (S2, N4):
+        assert out[key]["excluded"] == {1: "capture_outside_window"}
+        assert out[key]["rows"] == []

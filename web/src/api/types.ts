@@ -193,7 +193,8 @@ export interface PredictionTiming {
     prediction_at?: string | null
     clock?: { jingcai_date?: string; kickoff_at?: string; decision_at?: string; time_inferred?: boolean }
     quotes?: Array<{
-      book: string; point: string; origin: string; recorded_at?: string; fetched_at?: string
+      book: string; point: string; origin: string; recorded_at?: string | null; fetched_at?: string | null
+      witness?: { point: string; recorded_at: string; fetched_at: string }
       line?: number; handicap?: number; home_water?: number; away_water?: number
     }>
   } | null

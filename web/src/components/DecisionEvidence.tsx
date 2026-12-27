@@ -2,6 +2,7 @@ import { Tag } from 'antd'
 import type { PredictionTiming } from '../api/types'
 
 const origins: Record<string, string> = {
+  api_opening: '接口初盘，开盘时间未知',
   live: '原始采集', backfill: '事后补写', historical_projection: '历史规则盘', unknown: '来源不明',
 }
 const points: Record<string, string> = { open: '初盘', mid: '中盘', close: '临盘' }
@@ -13,6 +14,8 @@ const issues: Record<string, string> = {
   incomplete_quotes: '报价依据不完整', time_missing: '缺报价时间', quote_unusable: '报价不可用',
   quote_after_cutoff: '报价晚于决策', capture_outside_window: '取得时间不在有效窗口',
   not_original_capture: '缺原始采集证据', wrong_close_target: '临盘目标时刻不符',
+  open_time_unknown: '初盘有截止前报价佐证，开盘时刻未记录',
+  open_time_unknown_after_decision_possible: '初盘缺少截止前的同机构报价佐证',
 }
 
 export function DecisionEvidence({ timing }: { timing?: PredictionTiming | null }) {
@@ -33,6 +36,7 @@ export function DecisionEvidence({ timing }: { timing?: PredictionTiming | null 
           {String(q.book ?? '—')} {points[q.point] ?? String(q.point ?? '—')} · {origins[q.origin] ?? '上游声明'}
           {' '}· 报价 {String(q.recorded_at ?? '—')} · 取得 {String(q.fetched_at ?? '—')}
           {' '}· 盘口 {String(q.line ?? q.handicap ?? '—')} · 主客水位 {String(q.home_water ?? '—')} / {String(q.away_water ?? '—')}
+          {q.witness && <div>同机构{points[q.witness.point]}佐证 · 取得 {q.witness.fetched_at}</div>}
         </div>
       )) : <div>未保存报价依据</div>}
       {proof.source === 'shadow_asof' && <div>预测输入采用接口符号，负值为主让。结算盘采用仓库符号，正值为主让。</div>}

@@ -121,18 +121,24 @@ def rule_quotes(conn: sqlite3.Connection, start: str, end: str) -> dict[int, dic
     rows = conn.execute("""
         SELECT s.* FROM odds_snapshot s JOIN matches m ON m.id=s.match_id
         WHERE m.jingcai_date BETWEEN ? AND ? AND s.market='asian' AND s.channel='rule'
-          AND s.point IN ('open','close')
+          AND s.point IN ('open','mid','close')
     """, (start, end))
     by_match: dict[int, dict] = {}
     for r in rows:
         extra = parse_extras(r["extras_json"])
         late = any(extra.get(k) for k in ("asof_backfill", "phase_assign_late", "phase_pending",
                                           "derived_from_placeholder", "kickoff_placeholder_suspect"))
-        original = (r["source"] == "5df_live" and extra.get("capture") == "own"
-                    and extra.get("odds_source") == "live" and not late)
+        live = extra.get("odds_source") == "live" and not late
+        origin = "backfill" if late or "hist" in (r["source"] or "") else "unknown"
+        if live and r["source"] == "5df_live" and extra.get("capture") == "own":
+            origin = "live"
+        elif (live and r["source"] == "5df_live_opening" and r["point"] == "open"
+              and extra.get("capture") == "interface_opening_field" and extra.get("api_phase") == "opening"
+              and r["recorded_at"] is None):
+            origin = "api_opening"
         q = {
             "id": r["id"], "book": r["book"], "point": r["point"], "source": r["source"],
-            "origin": "live" if original else ("backfill" if late or "hist" in (r["source"] or "") else "unknown"),
+            "origin": origin,
             "recorded_at": r["recorded_at"], "fetched_at": extra.get("fetched_at"), "target_at": r["target_at"],
             "line": r["line"], "water_src": r["water_src"], "home_water": r["water_home"],
             "away_water": r["water_away"], "usable": not (extra.get("features_ok") is False
@@ -143,12 +149,34 @@ def rule_quotes(conn: sqlite3.Connection, start: str, end: str) -> dict[int, dic
     return by_match
 
 
+def opening_witness(quotes: dict, book: str, cutoff: datetime) -> dict | None:
+    """仅记录当时已取得的同机构独立报价时间，不将该盘口的数值用作初盘。"""
+    candidates = [quotes.get((book, point)) for point in ("mid", "close")]
+    valid = [q for q in candidates if q and quote_problem(q, cutoff, live=True) is None]
+    if not valid:
+        return None
+    witness = min(valid, key=lambda q: timestamp(q["fetched_at"]))
+    return {k: witness[k] for k in ("id", "book", "point", "recorded_at", "fetched_at")}
+
+
 def quote_problem(q: dict, deadline: datetime | None, *, live: bool = False) -> str | None:
     recorded, fetched = timestamp(q.get("recorded_at")), timestamp(q.get("fetched_at"))
-    if not deadline or not recorded:
+    if not deadline:
         return "time_missing"
     if not q.get("usable") or not isinstance(q.get("line"), (int, float)) or not math.isfinite(q["line"]):
         return "quote_unusable"
+    if q.get("origin") == "api_opening" and q.get("point") == "open":
+        if not fetched or fetched > deadline:
+            return "capture_outside_window"
+        witness = q.get("witness")
+        if not isinstance(witness, dict) or witness.get("book") != q.get("book"):
+            return "open_time_unknown_after_decision_possible"
+        at, seen = timestamp(witness.get("recorded_at")), timestamp(witness.get("fetched_at"))
+        if not at or not seen or not at <= seen <= deadline or witness.get("point") not in ("mid", "close"):
+            return "open_time_unknown_after_decision_possible"
+        return "open_time_unknown" if live else None
+    if not recorded:
+        return "time_missing"
     if recorded > deadline:
         return "quote_after_cutoff"
     if fetched and (fetched < recorded or fetched > deadline):
