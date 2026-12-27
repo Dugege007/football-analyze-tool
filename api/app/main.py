@@ -2139,8 +2139,10 @@ def _load_strategy_bets(
     _special = _match_special(conn)
     _match_cols = {r[1] for r in conn.execute("PRAGMA table_info(matches)")}
     _actual_sql = "m.kickoff_actual" if "kickoff_actual" in _match_cols else "NULL"
+    _pred_cols = {r[1] for r in conn.execute("PRAGMA table_info(predictions)")}
+    _stored_sql = "p.produced_at" if "produced_at" in _pred_cols else "NULL"
     sql = f"""
-        SELECT p.match_id, p.direction, p.stake, p.rationale_json, p.strategy, p.produced_at,
+        SELECT p.match_id, p.direction, p.stake, p.rationale_json, p.strategy, {_stored_sql} AS produced_at,
                r.home_goals, r.away_goals,
                m.jingcai_date, m.jc_no, m.match_uid, m.jc_id, m.kickoff_at,
                {_actual_sql} AS kickoff_actual,
@@ -2160,7 +2162,7 @@ def _load_strategy_bets(
     sql += " ORDER BY m.jingcai_date, m.jc_no, p.match_id"
     rows = conn.execute(sql, args).fetchall()
     quotes = _load_asian_quotes(conn, [int(r["match_id"]) for r in rows], settle_book)
-    times = timing.result_times(conn)
+    times = None
     bets: list[dict[str, Any]] = []
     skipped = {"no_result": 0, "no_odds": 0, "bad_direction": 0}
     for r in rows:
@@ -2206,6 +2208,8 @@ def _load_strategy_bets(
             continue
         snap = {}
         rat, proof = timing.split_rationale(r["rationale_json"])
+        if proof and times is None:
+            times = timing.result_times(conn)
         if isinstance(rat, list):
             for item in rat:
                 if isinstance(item, dict) and isinstance(item.get("feature_snapshot"), dict):
