@@ -1,5 +1,6 @@
 import { getValidationRun, type SummaryMetrics, type ValidationRunDetail as SavedRun } from './client'
 import { apiBase } from './dataSource'
+import type { PredictionTiming } from './types'
 
 export interface SavedEntry {
   id: number
@@ -14,6 +15,7 @@ export interface SavedEntry {
   settled_with?: string | null
   fallback_book?: string | null
   metrics?: {
+    timing?: PredictionTiming
     match_uid?: string
     jingcai_date?: string
     direction?: string

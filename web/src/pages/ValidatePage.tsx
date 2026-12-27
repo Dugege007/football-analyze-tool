@@ -9,6 +9,7 @@ import {
   labelSettleBook, readLeakSuspect,
 } from '../labels'
 import { notEvaluableLines } from './compareSplit'
+import { DecisionEvidence } from '../components/DecisionEvidence'
 import './ValidatePage.css'
 
 const books: Record<string, string> = { macau: '澳门', pinnacle: '平博', crown: '皇冠' }
@@ -80,6 +81,8 @@ function Ledger({ entries, run }: History) {
         <Input allowClear aria-label="查找比赛" placeholder="查找比赛编号、场次 ID 或缓存行号"
           style={{ maxWidth: 340, marginBottom: 12 }} value={filter} onChange={e => setFilter(e.target.value)} />
         <Table size="small" rowKey="id" columns={columns} dataSource={visible} scroll={{ x: 1445 }}
+          expandable={{ columnTitle: '时点', columnWidth: 60,
+            expandedRowRender: row => <DecisionEvidence timing={row.metrics?.timing} /> }}
           pagination={{ defaultPageSize: 20, showSizeChanger: true, showQuickJumper: true }}
           locale={{ emptyText: entries.length ? '未找到符合条件的明细' : '本次验证未保存明细行' }} />
       </Card>

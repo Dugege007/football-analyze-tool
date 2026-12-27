@@ -5,13 +5,15 @@
   档位换算（water_src=tier_midpoint）水位置空 → 依赖水位的分支不触发（S2 b 分支、N4 全部）。
 - odds_source=hist（5DF 历史回补；澳门 open/close 已在 0.3.18 D 与 exact_minute 快照同步）。
 - 人工复核场（matches.manual_review=1）、探针场不进特征（match_ids 已排除）。
-- 旧 SHADOW_S2 / SHADOW_N4 冻结：本脚本只删/写 *_V2 自己的行，写前后核对旧 key 行数不变。
-- 不走种子脚本；拒绝写现网 data/app.db。N4-V2 现在 0 行（只挂定义），等前向采集写入真实水位后再积累。
-用法：.venv/bin/python scripts/generate_shadow_s2n4_v2.py --db data/app.db [--dry-run]
+- 旧 SHADOW_S2 / SHADOW_N4 冻结。V2 只追加，--reimport 可显式重导同键行。
+- --as-of 在单独的实验键上只消费决策前快照，详见 docs/schema/prediction-evidence.md。
+用法：python api/scripts/generate_shadow_s2n4_v2.py --db sample.db --as-of --dry-run
 """
 from __future__ import annotations
 
 import argparse
+from collections import Counter
+from datetime import datetime, timezone
 import json
 import sys
 from pathlib import Path
@@ -40,7 +42,10 @@ assert {v["old"]: k for k, v in SPECS.items()} == FROZEN_NO_APPEND
 
 
 # 运行前必须先备份正式库（SQLite backup 接口），再设置 FORMAL_DB_BACKUP_DONE=1；详见 app/formal_db.py。
-from app.formal_db import FORMAL_DB_PATH, guard_write_target  # noqa: E402
+from app.formal_db import guard_write_target  # noqa: E402
+from app.project_rule_odds import parse_extras  # noqa: E402
+from app import prediction_evidence as timing, strategy_params as params  # noqa: E402
+from app.prediction_append import save_predictions  # noqa: E402
 
 def build(conn) -> dict[str, Any]:
     g.TIER_WATER_EXCLUDED["rows"] = 0
@@ -100,39 +105,170 @@ def upsert_def(conn, key: str, sp: dict, stats: dict) -> int:
     return int(cur.lastrowid)
 
 
+def _rule_config(key: str) -> str:
+    section = "S2" if key.startswith("SHADOW_S2") else "N4"
+    fields = ("dev_abs", "close_upper_water_min") if section == "S2" else ("dev_abs", "open_upper_water_min")
+    return timing.fingerprint({"version": timing.ASOF_VERSION, "strategy": key, "inputs": timing.ASOF_INPUTS[key],
+                               "params": {name: params.get(section, name) for name in fields}})
+
+
+def _asof_inputs(match: dict, clock: dict, key: str, quotes: dict, now: datetime) -> tuple[dict, list, str | None]:
+    deadline = timing.timestamp(clock["decision_at"])
+    if not deadline:
+        return {}, [], "decision_time_missing"
+    asian, used = {}, []
+    for book, phase in timing.ASOF_INPUTS[key]:
+        q = quotes.get((book, phase))
+        if not q:
+            return {}, [], "quote_missing"
+        problem = timing.quote_problem(q, min(now, deadline))
+        if problem:
+            return {}, [], problem
+        if phase == "close" and timing.timestamp(q["target_at"]) != deadline:
+            return {}, [], "wrong_close_target"
+        # gen_s2 / gen_n4 的 upper_side 接受接口符号（负 = 主让），不经规则盘再翻转。
+        q = dict(q)
+        if q["water_src"] != "actual":
+            q.update(home_water=None, away_water=None)
+        if book == "crown" and (phase == "close" or key.startswith("SHADOW_N4")):
+            water = g.upper_water(q["line"], q["home_water"], q["away_water"])
+            if q["line"] and (water is None or not 0 < water <= 2):
+                return {}, [], "real_water_missing"
+        asian[match["id"], book, phase] = {"handicap": q["line"], **q}
+        used.append(q)
+    return asian, used, None
+
+
+def build_asof(conn, now: datetime) -> dict:
+    """使用与 V2 不同的键。不能只留触发记录，否则月度覆盖分母会失真。"""
+    mids = set(g.match_ids(conn))
+    matches = [dict(r) for r in conn.execute("SELECT * FROM matches ORDER BY id") if r["id"] in mids]
+    quotes = timing.rule_quotes(conn, "0001-01-01", "9999-12-31")
+    out = {"n_matches": len(matches), "tier_water_rows_excluded": 0}
+    for old, spec in SPECS.items():
+        key = old + "_ASOF"
+        config = _rule_config(key)
+        rows, excluded, stats = [], {}, Counter()
+        for m in matches:
+            mid = m["id"]
+            clock = timing.decision_clock(m)
+            asian, used, problem = _asof_inputs(m, clock, key, quotes.get(mid, {}), now)
+            if problem:
+                excluded[mid] = problem
+                continue
+            generated, counts = getattr(g, spec["gen"])(asian, [mid])
+            stats.update(counts)
+            if generated:
+                row = generated[0]
+            else:
+                row = g._pred_row(mid, key, "不下注", {"branch": "no_trigger", "side": "skip"},
+                                  ledger=spec["ledger"], branch="no_trigger")
+                row["stake"] = 0
+            reasons = json.loads(row["rationale_json"])
+            snap = next(x["feature_snapshot"] for x in reasons if isinstance(x, dict) and "feature_snapshot" in x)
+            live = all(q["origin"] == "live" for q in used)
+            snap.update(strategy_version=timing.ASOF_VERSION, config_fingerprint=config,
+                        odds_source="live" if live else "hist", decided_channel="rule",
+                        decided_point="close", water_rule=V2_WATER_RULE, sign_convention="negative_home_gives")
+            row.update(strategy=key, rationale_json=json.dumps(reasons, ensure_ascii=False))
+            row.pop("snap", None)
+            timing.attach(row, m, source="shadow_asof", version=timing.ASOF_VERSION, config=config,
+                          clock=clock, quotes=used, prediction_at=timing.iso(now), weights={})
+            rows.append(row)
+        out[key] = {"rows": rows, "stats": dict(stats), "excluded": excluded, "config": config}
+    return out
+
+
+def register_asof(conn, key: str, config: str, *, dry_run: bool) -> int | None:
+    cfg = normalize_strategy_config({"extras": {"test_only": True, "decision_config": config,
+                                                 "no_trigger_no_row": False, "water_rule": V2_WATER_RULE}})
+    old = conn.execute("SELECT * FROM strategy_defs WHERE strategy_key=?", (key,)).fetchall()
+    if old:
+        if (len(old) != 1 or old[0]["version"] != timing.ASOF_VERSION
+                or old[0]["config_fingerprint"] != config_fingerprint(cfg)
+                or old[0]["status"] != "shadow" or old[0]["is_default"]):
+            raise ValueError(f"{key} 定义或参数已变，请另用实验版本")
+        return old[0]["id"]
+    if dry_run:
+        return None
+    return conn.execute("""
+        INSERT INTO strategy_defs(strategy_key,version,display_name,config_json,config_fingerprint,status)
+        VALUES (?,?,?,?,?,'shadow')
+    """, (key, timing.ASOF_VERSION, key + " 时点对照", json.dumps(cfg), config_fingerprint(cfg))).lastrowid
+
+
+def add_v2_evidence(conn, res: dict, now: datetime, reimport: bool) -> None:
+    """兼容原 V2 复现输入，未知时刻不从当前快照猜。"""
+    matches = {r["id"]: dict(r) for r in conn.execute("SELECT * FROM matches")}
+    asian = {}
+    for r in conn.execute("SELECT * FROM odds_asian WHERE book IN ('macau','crown') AND phase IN ('open','close')"):
+        extras = parse_extras(r["extras_json"])
+        asian[r["match_id"], r["book"], r["phase"]] = {
+            "book": r["book"], "point": r["phase"], "id": extras.get("snapshot_id"),
+            "recorded_at": extras.get("snapshot_recorded_at"), "target_at": extras.get("snapshot_target_at"),
+            "origin": "historical_projection", "source": extras.get("snapshot_source"),
+            "handicap": r["handicap"], "water_src": r["water_src"],
+            "home_water": r["home_water"], "away_water": r["away_water"],
+        }
+    for key in SPECS:
+        for row in res[key]["rows"]:
+            mid = row["match_id"]
+            m = matches[mid]
+            quotes = [asian[(mid, *pair)] for pair in timing.ASOF_INPUTS[key + "_ASOF"] if (mid, *pair) in asian]
+            timing.attach(row, m, source="shadow_v2_history", version=VERSION, config=None,
+                          clock=timing.decision_clock(m), quotes=quotes, prediction_at=timing.iso(now),
+                          weights={}, reimport=reimport)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--db", type=Path, required=True)
     ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--as-of", action="store_true", help="新键按时点复算，只追加")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--skip-existing", action="store_true", help="保留已有行（默认）")
+    mode.add_argument("--reimport", action="store_true", help="重导 V2 同键行，未涉及的行保留")
     a = ap.parse_args()
-    guard_write_target(a.db, writing=not a.dry_run)
-    conn = connect(a.db)
+    if a.reimport and a.as_of:
+        ap.error("时点实验冻结，禁止覆盖")
+    if not a.db.is_file():
+        ap.error("数据库不存在")
+    if not a.dry_run:
+        guard_write_target(a.db)
+    conn = timing.readonly(a.db) if a.dry_run else connect(a.db)
     try:
+        if not a.dry_run:
+            conn.execute("BEGIN IMMEDIATE")
+
         def frozen():
             return {sp["old"]: tuple(conn.execute("SELECT COUNT(*), group_concat(id) FROM predictions WHERE strategy=?",
                                                   (sp["old"],)).fetchone()) for sp in SPECS.values()}
         before = frozen()
-        res = build(conn)
-        rep: dict[str, Any] = {"version": VERSION, "dry_run": a.dry_run,
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        res = build_asof(conn, now) if a.as_of else build(conn)
+        if not a.as_of:
+            add_v2_evidence(conn, res, now, a.reimport)
+        rep: dict[str, Any] = {"version": timing.ASOF_VERSION if a.as_of else VERSION, "dry_run": a.dry_run,
                                "tier_water_rows_excluded": res["tier_water_rows_excluded"],
                                "n_matches": res["n_matches"], "strategies": {}}
-        for key, sp in SPECS.items():
+        for base, sp in SPECS.items():
+            key = base + "_ASOF" if a.as_of else base
             rows = res[key]["rows"]
-            rep["strategies"][key] = {"stats": res[key]["stats"], "n_rows": len(rows),
-                                      "rows": [{"match_id": r["match_id"], "direction": r["direction"],
-                                                "branch": json.loads(r["rationale_json"])[1]} for r in rows]}
-            if not a.dry_run:
-                rep["strategies"][key]["def_id"] = upsert_def(conn, key, sp, res[key]["stats"])
-                conn.execute("DELETE FROM predictions WHERE strategy=?", (key,))
-                for r in rows:
-                    conn.execute("INSERT INTO predictions (match_id, strategy, direction, settle_book, rationale_json, "
-                                 "stake, stake_rule) VALUES (?,?,?,?,?,?,?)",
-                                 (r["match_id"], key, r["direction"], r["settle_book"], r["rationale_json"],
-                                  r["stake"], r["stake_rule"]))
-        after = frozen()
-        if after != before:
-            conn.rollback()
-            raise SystemExit(f"frozen S2/N4 rows changed — rolled back: {before} → {after}")
+            report = {"stats": res[key]["stats"], "n_rows": len(rows),
+                      "rows": [{"match_id": r["match_id"], "direction": r["direction"],
+                                "branch": json.loads(r["rationale_json"])[1]} for r in rows]}
+            if a.as_of:
+                report["excluded"] = res[key]["excluded"]
+                report["def_id"] = register_asof(conn, key, res[key]["config"], dry_run=a.dry_run)
+            elif not a.dry_run:
+                found = conn.execute("SELECT id FROM strategy_defs WHERE strategy_key=? AND version=?",
+                                     (key, VERSION)).fetchone()
+                report["def_id"] = (found["id"] if found and not a.reimport
+                                    else upsert_def(conn, key, sp, res[key]["stats"]))
+            report.update(save_predictions(conn, key, rows, reimport=a.reimport, dry_run=a.dry_run))
+            rep["strategies"][key] = report
+        if frozen() != before:
+            raise RuntimeError("旧 S2/N4 行变化，回滚")
         if not a.dry_run:
             conn.commit()
         rep["frozen_old"] = {k: {"count": v[0], "ids": v[1]} for k, v in before.items()}

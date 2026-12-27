@@ -179,7 +179,28 @@ export interface Meta {
   note?: string
 }
 
+export interface PredictionTiming {
+  classification: 'replay' | 'forward'
+  strategy: string
+  issues: string[]
+  stored_at?: string | null
+  result_available_at?: string | null
+  evidence?: {
+    version?: string | null
+    config_fingerprint?: string | null
+    source?: string
+    reimport?: boolean
+    prediction_at?: string | null
+    clock?: { jingcai_date?: string; kickoff_at?: string; decision_at?: string; time_inferred?: boolean }
+    quotes?: Array<{
+      book: string; point: string; origin: string; recorded_at?: string; fetched_at?: string
+      line?: number; handicap?: number; home_water?: number; away_water?: number
+    }>
+  } | null
+}
+
 export interface Prediction {
+  timing?: PredictionTiming | null
   direction: Direction
   strategy: string
   settle_book: string

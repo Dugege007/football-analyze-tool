@@ -31,6 +31,7 @@ import OddsWaterTimelineChart from '../components/OddsWaterTimelineChart'
 import { HelpTip, LabelWithHelp } from '../components/HelpTip'
 import { DisplayLeague, DisplayTeam } from '../components/DisplayName'
 import { TeamNameWithRedCard } from '../components/RedCardBadge'
+import { DecisionEvidence } from '../components/DecisionEvidence'
 import { matchLabels } from '../names/matchLabels'
 import { isCollectorEmpty } from '../sheet/types'
 import { apiBase } from '../api/dataSource'
@@ -405,11 +406,15 @@ export default function MatchDetailPage() {
               <Text type="secondary">依据要点</Text>
               <List
                 size="small"
-                dataSource={prediction.rationale}
+                dataSource={prediction.rationale.filter(item => typeof item === 'string')}
                 renderItem={(item) => <List.Item>{item}</List.Item>}
                 locale={{ emptyText: '暂无依据' }}
               />
             </div>
+            <details>
+              <summary style={{ cursor: 'pointer' }}>查看决策时点证据</summary>
+              <DecisionEvidence timing={prediction.timing} />
+            </details>
           </Space>
         ) : (
           <Empty description={predError ? `${predError}（${strategy}）` : '暂无预测'} />

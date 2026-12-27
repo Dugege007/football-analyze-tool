@@ -18,6 +18,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.db import connect
 from app.health_db_asgi import register_health_db
 from app import backtest as bt
+from app import prediction_evidence as timing
 from app import settle_book as sb
 from app import shadow_evaluable as shadow_ev  # N5/N5-PIN 不可评估记账
 from app import collection_schedule
@@ -620,10 +621,15 @@ def as_units(v: Any) -> int | None:
     return int(round(float(v)))
 
 
-def build_prediction_from_row(pred: sqlite3.Row) -> dict:
+def build_prediction_from_row(pred: sqlite3.Row, *, conn=None, match=None) -> dict:
     from app.ledger_registry import ledger_note_for
     from app.leak_suspect import leak_suspect_for
     note, note_reason = ledger_note_for(pred["strategy"], pred["rationale_json"])
+    reasons, _ = timing.split_rationale(pred["rationale_json"])
+    audit = None
+    if conn is not None and match is not None:
+        mid = pred["match_id"]
+        audit = timing.inspect_prediction({**dict(match), **dict(pred)}, timing.result_times(conn, mid).get(mid))
     return {
         "leak_suspect": leak_suspect_for(pred["strategy"]),  # 0.3.20：config/leak_suspect.json 叠加（不写库）
         "ledger_note": note,  # 0.3.19：旧冻结 S2/N4 条目「触发依据是换算水位」（读出时加，不改库）
@@ -631,7 +637,8 @@ def build_prediction_from_row(pred: sqlite3.Row) -> dict:
         "direction": pred["direction"],
         "strategy": pred["strategy"],
         "settle_book": pred["settle_book"],
-        "rationale": loads_json(pred["rationale_json"]) or [],
+        "rationale": reasons,
+        "timing": audit,
         "confidence": pred["confidence"],
         "stake": as_units(row_get(pred, "stake")),
         "stake_rule": row_get(pred, "stake_rule"),
@@ -1081,7 +1088,7 @@ def get_match_prediction(
         ).fetchone()
         if not pred:
             raise HTTPException(status_code=404, detail="prediction not found")
-        return build_prediction_from_row(pred)
+        return build_prediction_from_row(pred, conn=conn, match=row)
     finally:
         conn.close()
 
@@ -1116,7 +1123,7 @@ def get_match_predictions(
             (row["id"],),
         ).fetchall()
         return {
-            "ah": build_prediction_from_row(pred) if pred else None,
+            "ah": build_prediction_from_row(pred, conn=conn, match=row) if pred else None,
             "legs": [build_leg_from_row(leg) for leg in legs],
         }
     finally:
@@ -2133,7 +2140,7 @@ def _load_strategy_bets(
     _match_cols = {r[1] for r in conn.execute("PRAGMA table_info(matches)")}
     _actual_sql = "m.kickoff_actual" if "kickoff_actual" in _match_cols else "NULL"
     sql = f"""
-        SELECT p.match_id, p.direction, p.stake, p.rationale_json,
+        SELECT p.match_id, p.direction, p.stake, p.rationale_json, p.strategy, p.produced_at,
                r.home_goals, r.away_goals,
                m.jingcai_date, m.jc_no, m.match_uid, m.jc_id, m.kickoff_at,
                {_actual_sql} AS kickoff_actual,
@@ -2153,6 +2160,7 @@ def _load_strategy_bets(
     sql += " ORDER BY m.jingcai_date, m.jc_no, p.match_id"
     rows = conn.execute(sql, args).fetchall()
     quotes = _load_asian_quotes(conn, [int(r["match_id"]) for r in rows], settle_book)
+    times = timing.result_times(conn)
     bets: list[dict[str, Any]] = []
     skipped = {"no_result": 0, "no_odds": 0, "bad_direction": 0}
     for r in rows:
@@ -2197,7 +2205,7 @@ def _load_strategy_bets(
             skipped["bad_direction"] += 1
             continue
         snap = {}
-        rat = _loads_obj(r["rationale_json"], [])
+        rat, proof = timing.split_rationale(r["rationale_json"])
         if isinstance(rat, list):
             for item in rat:
                 if isinstance(item, dict) and isinstance(item.get("feature_snapshot"), dict):
@@ -2230,6 +2238,7 @@ def _load_strategy_bets(
             "fallback_juice": fallback_juice,
             "filter_hit": bool(snap.get("filter_hit") or snap.get("skip_v3")),
             "feature_snapshot": snap,
+            **({"timing": timing.inspect_prediction(dict(r), times.get(r["match_id"]))} if proof else {}),
         })
     return bets, skipped
 
@@ -2467,6 +2476,7 @@ def _cache_rows_from_entries(
             "settlement": s_ver,
             "settled_with": e.get("settled_with"),
             "fallback_book": e.get("fallback_book"),
+            **({"timing": e["timing"]} if e.get("timing") else {}),
         }
         fp_payload = {
             "match_id": e["match_id"], "market": "ah", "side": e.get("side"),

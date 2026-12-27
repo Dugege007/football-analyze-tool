@@ -5,6 +5,7 @@ Source: 作者的私有分析仓 01_分析集/.../predictions.csv
 Only writes rows whose match_uid exists in DB (typically 2606/2607 imports).
 Never invents directions for unmatched CSV rows or DB rows without CSV.
 Empty 建议方向 → 不下注.
+默认只追加。要重导已有行，先用 --reimport --dry-run 核对影响与冲突。
 """
 from __future__ import annotations
 # --- public repo: paths are env-overridable (see config.example.env) ---
@@ -45,9 +46,14 @@ _BACKUP_DIR = _rp_env('BACKUP_DIR', _REPO_ROOT / 'backups' / 'football')
 import argparse
 import csv
 import json
-import sqlite3
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(_REPO_ROOT / "api"))
+from app.formal_db import guard_write_target  # noqa: E402
+from app.db import connect  # noqa: E402
+from app.prediction_append import save_predictions  # noqa: E402
+from app.prediction_evidence import attach, decision_clock, readonly  # noqa: E402
 
 STRATEGY = "CFFXDJ_5_V3"
 SETTLE_BOOK = "macau_close"
@@ -115,156 +121,73 @@ def match_uid_from_row(row: dict) -> str:
     return f"{date}|{jc}"
 
 
+def prediction_row(row: dict, match: dict, *, reimport: bool) -> dict:
+    """导入时间不等于预测时间。没有上游证明时只保留原有信息。"""
+    out = {
+        "match_id": match["id"], "strategy": STRATEGY,
+        "direction": normalize_direction(row.get("建议方向")),
+        "confidence": parse_confidence(row.get("置信度(|均值|)")),
+        "settle_book": (row.get("settle_line") or "").strip() or SETTLE_BOOK,
+        "rationale_json": json.dumps(build_rationale(row), ensure_ascii=False),
+    }
+    clock = decision_clock(match)
+    # V3 是外部方向，不能把推导的规则临盘冒充它的实际决策时刻。
+    clock["rule_close_at"] = clock["decision_at"]
+    clock["decision_at"] = (row.get("decision_at") or "").strip() or None
+    quotes = json.loads(row.get("quotes_json") or "[]")
+    weights = json.loads(row.get("weights_json") or "null")
+    if not isinstance(quotes, list) or not all(isinstance(q, dict) for q in quotes):
+        raise ValueError("quotes_json 必须是报价对象数组")
+    if weights is not None and not isinstance(weights, dict):
+        raise ValueError("weights_json 必须是对象")
+    fields = {"id", "book", "point", "source", "recorded_at", "target_at", "fetched_at",
+              "line", "handicap", "home_water", "away_water", "water_src"}
+    quotes = [{k: v for k, v in q.items() if k in fields and not isinstance(v, (dict, list))} for q in quotes]
+    attach(out, match, source="csv", version=row.get("strategy_version") or None,
+           config=row.get("config_fingerprint") or None, clock=clock, quotes=quotes,
+           prediction_at=row.get("prediction_at") or None, weights=weights, reimport=reimport)
+    return out
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--csv", type=Path, default=DEFAULT_CSV)
     ap.add_argument("--db", type=Path, default=DEFAULT_DB)
-    ap.add_argument(
-        "--months",
-        default="2606,2607",
-        help="Comma-separated YYMM filters (empty = all months in CSV)",
-    )
-    ap.add_argument(
-        "--skip-existing",
-        action="store_true",
-        help="If (match_id, strategy) already exists, skip entirely (no UPDATE)",
-    )
+    ap.add_argument("--months", default="2606,2607", help="逗号分隔的 YYMM，空串表示所有月份")
+    mode = ap.add_mutually_exclusive_group()
+    mode.add_argument("--skip-existing", action="store_true", help="保留已有行（默认）")
+    mode.add_argument("--reimport", action="store_true", help="明确重导 CSV 中已存在的行，保留未涉及的预测")
+    ap.add_argument("--dry-run", action="store_true", help="只读统计计划写入与冲突")
     args = ap.parse_args()
-
+    if not args.csv.is_file() or not args.db.is_file():
+        print("缺少 CSV 或目标数据库", file=sys.stderr)
+        return 1
+    if not args.dry_run:
+        guard_write_target(args.db)
     months = {m.strip() for m in args.months.split(",") if m.strip()}
+    with args.csv.open(encoding="utf-8-sig", newline="") as f:
+        scoped = [r for r in csv.DictReader(f) if not months or (r.get("month") or "").strip() in months]
 
-    if not args.csv.is_file():
-        print(f"CSV not found: {args.csv}", file=sys.stderr)
-        return 1
-    if not args.db.is_file():
-        print(f"DB not found: {args.db}", file=sys.stderr)
-        return 1
-
-    with args.csv.open(encoding="utf-8", newline="") as f:
-        reader = csv.DictReader(f)
-        cols = reader.fieldnames or []
-        all_rows = list(reader)
-
-    if months:
-        scoped = [r for r in all_rows if (r.get("month") or "").strip() in months]
-    else:
-        scoped = all_rows
-
-    conn = sqlite3.connect(args.db)
-    conn.row_factory = sqlite3.Row
-    uid_to_id = {
-        row["match_uid"]: row["id"]
-        for row in conn.execute("SELECT id, match_uid FROM matches")
-    }
-
-    existing = {
-        row["match_id"]
-        for row in conn.execute(
-            "SELECT match_id FROM predictions WHERE strategy = ?",
-            (STRATEGY,),
-        )
-    }
-
-    matched = 0
-    inserted = 0
-    skipped = 0
-    unmatched = 0
-    unmatched_examples: list[str] = []
-    dir_counts: dict[str, int] = {}
-    samples: list[tuple[str, str, float | None]] = []
-
+    conn = readonly(args.db) if args.dry_run else connect(args.db)
     try:
+        if not args.dry_run:
+            conn.execute("BEGIN IMMEDIATE")
+        matches = {m["match_uid"]: dict(m) for m in conn.execute("SELECT * FROM matches")}
+        rows = []
         for row in scoped:
             try:
                 uid = match_uid_from_row(row)
-            except ValueError as e:
-                unmatched += 1
-                if len(unmatched_examples) < 5:
-                    unmatched_examples.append(str(e))
+            except ValueError:
                 continue
-
-            mid = uid_to_id.get(uid)
-            if mid is None:
-                unmatched += 1
-                if len(unmatched_examples) < 5:
-                    unmatched_examples.append(uid)
-                continue
-
-            if args.skip_existing and mid in existing:
-                skipped += 1
-                continue
-
-            direction = normalize_direction(row.get("建议方向"))
-            confidence = parse_confidence(row.get("置信度(|均值|)"))
-            rationale = build_rationale(row)
-            settle = (row.get("settle_line") or "").strip() or SETTLE_BOOK
-
-            if args.skip_existing:
-                conn.execute(
-                    """
-                    INSERT INTO predictions (
-                      match_id, strategy, direction, settle_book, rationale_json, confidence
-                    ) VALUES (?, ?, ?, ?, ?, ?)
-                    """,
-                    (
-                        mid,
-                        STRATEGY,
-                        direction,
-                        settle,
-                        json.dumps(rationale, ensure_ascii=False),
-                        confidence,
-                    ),
-                )
-                existing.add(mid)
-                inserted += 1
-            else:
-                conn.execute(
-                    """
-                    INSERT INTO predictions (
-                      match_id, strategy, direction, settle_book, rationale_json, confidence
-                    ) VALUES (?, ?, ?, ?, ?, ?)
-                    ON CONFLICT(match_id, strategy) DO UPDATE SET
-                      direction = excluded.direction,
-                      settle_book = excluded.settle_book,
-                      rationale_json = excluded.rationale_json,
-                      confidence = excluded.confidence,
-                      produced_at = datetime('now')
-                    """,
-                    (
-                        mid,
-                        STRATEGY,
-                        direction,
-                        settle,
-                        json.dumps(rationale, ensure_ascii=False),
-                        confidence,
-                    ),
-                )
-                inserted += 1  # upsert path counts as write; kept for compat
-
-            matched += 1
-            dir_counts[direction] = dir_counts.get(direction, 0) + 1
-            if len(samples) < 5:
-                samples.append((uid, direction, confidence))
-
-        conn.commit()
+            if uid in matches:
+                rows.append(prediction_row(row, matches[uid], reimport=args.reimport))
+        report = save_predictions(conn, STRATEGY, rows, reimport=args.reimport, dry_run=args.dry_run)
+        if not args.dry_run:
+            conn.commit()
     finally:
         conn.close()
-
-    print("=== ingest CFFXDJ_5_V3 ===")
-    print(f"csv: {args.csv} ({args.csv.stat().st_size} bytes, {len(all_rows)} rows)")
-    print(f"columns: {cols}")
-    print(f"month filter: {sorted(months) if months else 'ALL'}")
-    print(f"skip_existing: {args.skip_existing}")
-    print(f"scoped rows: {len(scoped)}")
-    print(f"matched written: {matched}")
-    print(f"inserted: {inserted}")
-    print(f"skipped existing: {skipped}")
-    print(f"unmatched (no DB match_uid): {unmatched}")
-    if unmatched_examples:
-        print(f"unmatched examples: {unmatched_examples}")
-    print(f"direction counts: {dir_counts}")
-    print(f"samples: {samples}")
-    print(f"strategy={STRATEGY} settle_book default={SETTLE_BOOK}")
+    print(json.dumps({"strategy": STRATEGY, "dry_run": args.dry_run, "scoped": len(scoped),
+                      "unmatched": len(scoped) - len(rows), **report}, ensure_ascii=False))
     return 0
 
 
