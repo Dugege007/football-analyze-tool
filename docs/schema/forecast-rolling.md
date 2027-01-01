@@ -121,3 +121,5 @@ python api/scripts/forecast_rolling.py stats --input data/stats-example.json --a
 - `statistics.metrics` 声明使用的列及各列的主客先验均值 `prior`、有符号系数 `scale`。支持射门 `shots`、射正 `on_target`、角球 `corners`、预期进球 `xg`、进球 `goals`，单队非负上限分别为 100、50、60、15、30，除预期进球外都要求整数。单元越界、射正大于同侧射门时只隔离无效值。支持的列未配置时须先移出输入。
 - `statistics.half_life` 为折算质量半衰天数，`league_shrink`、`team_shrink` 为向先验均值、零偏差收缩的正场数。两侧超出先验均值的差除以双方总量加四的平方根并截在 ±`clip`。单边资料只计有值一方。其权重再乘 `single_weight`。遇红牌乘 `red_weight`，情况不详乘 `unknown_weight`。三项权重均可设 0 至 1。合成偏移限制在 ±`max_shift`。示例参数只供演示。
 - 输出 `observations` 为查阅时已可见的整份观测汇总，`disabled` 为零权记录数。其余按每场每列计成对、单边或缺项，并列无效单元数。单场 `statistics.parts` 的主、客两个数组各含成对与单侧的折算场数，`paired`、`partial` 为该列对两种方式的贡献，`shifts` 为限幅后的合计。已有基准或候选的上游用时仍须单独核实。
+
+打开「预测工作台」的「查看残缺统计样例」可试用。`stats-report.json` 也可用上节独立 HTML 命令打开。在「统计依据」筛选成对、单边、两类都有或暂无历史。这里看的是预测时能学到的历史，根据双方的折算场数判断。整份档案的可见观测计数不随筛选改变。「单场复查」中可查看过往折算场数、各列贡献与调整上限生效后的主客偏移。数值越正越偏主队，负数偏客队。三项概率仍应以对应候选行为准。

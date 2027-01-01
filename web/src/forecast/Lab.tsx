@@ -7,6 +7,7 @@ import adaptiveDemo from './adaptive-demo.json?raw'
 import type { Rolling } from './rolling'
 import RollingLab from './RollingLab'
 import rollingDemo from './rolling-demo.json?raw'
+import statsDemo from './stats-demo.json?raw'
 import { at, explain, shortKey, team } from './labels'
 import Overview from './Overview'
 import Fixture from './Fixture'
@@ -108,7 +109,7 @@ type State = { doc?: Report | Adaptive | Rolling, error?: string, loading?: bool
 
 function decode(json: string, file: string, revision: number): State {
   try {
-    return { doc: parseLocal(json), file, revision, example: json === rollingDemo }
+    return { doc: parseLocal(json), file, revision, example: json === rollingDemo || json === statsDemo }
   } catch {
     return { error: '无法读取报告。请使用 forecast-lab/1、forecast-adaptive/1 或 forecast-rolling/1 格式的 JSON，核对版本、比赛和评分是否完整。', revision }
   }
@@ -174,6 +175,7 @@ export default function Lab({ initial, wanted }: {initial?: string, wanted?: str
         <button className="fl-button" onClick={() => setState(decode(demo, '两日样例', ++current.current))}>查看两日合成样例</button>
         <button className="fl-button" onClick={() => setState(decode(adaptiveDemo, '自适应样例', ++current.current))}>查看自适应预测样例</button>
         <button className="fl-button" onClick={() => setState(decode(rollingDemo, '滚动样例', ++current.current))}>查看滚动模拟样例</button>
+        <button className="fl-button" onClick={() => setState(decode(statsDemo, '统计样例', ++current.current))}>查看残缺统计样例</button>
       </div>
       <details><summary>生成完整跨月演示</summary>
         <p>在安装了 API 依赖的项目根目录运行，选择新目录和未使用的文件名。生成后用本页打开 demo.json。</p>

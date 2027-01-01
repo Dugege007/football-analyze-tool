@@ -6,7 +6,21 @@ type History = {
   home: string | null, away: string | null, home_mass: number, away_mass: number,
   league_mass: number, overall_mass: number, price: 'accepted' | 'disabled' | 'late' | 'absent', strength: number
 }
+type StatPolicy = {
+  metrics: Record<string, {prior: number[], scale: number}>,
+  half_life: number, team_shrink: number, league_shrink: number,
+  clip: number, max_shift: number, red_weight: number, unknown_weight: number, single_weight: number
+}
+type ObservationCounts = {
+  visible: number, disabled: number, paired: number, single: number, missing: number, invalid_cells: number
+}
+export type StatBasis = {
+  home: string | null, away: string | null,
+  parts: Record<string, {home: number[], away: number[], paired: number, partial: number}>,
+  shifts: {paired: number, partial: number}
+}
 export type RollingRow = {
+  statistics?: StatBasis,
   key: string, league: string, day: string, kickoff: string, produced: string,
   models: Record<string, number[]>, history?: History,
   display?: {home: string, away: string, league: string},
@@ -28,6 +42,7 @@ export type Rolling = {
   policy: {reference: string, priors: Record<string, number>, half_life: number, shrink: number, rate: number},
   history_policy?: {prior: number[], memory_days: number, rating_days: number, variance_days: number,
     noise: number, variance: number, clip: number, global_shrink: number, league_shrink: number},
+  stat_policy?: StatPolicy, observations?: ObservationCounts,
   months: Record<string, Summary>, leagues: Record<string, Summary>, overall: Summary
 }
 
@@ -148,6 +163,71 @@ function compare(actual: unknown, expected: unknown) {
   }
 }
 
+const caps: Record<string, number> = { shots: 100, on_target: 50, goals: 30, corners: 60, xg: 15 }
+
+function checkStats(doc: Rolling) {
+  const cfg = doc.stat_policy, c = doc.observations
+  check((cfg === undefined) === (c === undefined))
+  if (!cfg || !c) {
+    check(cfg === undefined)
+    return
+  }
+  check(!doc.history_policy && !['partial', 'paired'].includes(doc.policy.reference))
+  const cols = Object.keys(cfg.metrics)
+  check(cols.length >= 1 && keys(cfg.metrics, cols))
+  for (const k of cols) {
+    const { prior, scale } = cfg.metrics[k]
+    check(Object.hasOwn(caps, k) && valid(scale, -10, 10) && Array.isArray(prior) &&
+      prior.length === 2 && prior.every(v => valid(v, 0, caps[k])))
+  }
+  check(valid(cfg.clip, .01, 20) && valid(cfg.max_shift, .01, 10) && valid(cfg.half_life, .1, 36500))
+  check([cfg.team_shrink, cfg.league_shrink].every(x => valid(x, .01, 1e6)))
+  check([cfg.red_weight, cfg.unknown_weight, cfg.single_weight].every(x => valid(x, 0, 1)))
+  check(keys(c, ['visible', 'disabled', 'paired', 'single', 'missing', 'invalid_cells']) &&
+    Object.values(c).every(x => Number.isSafeInteger(x) && x >= 0))
+  const fields = (c.visible - c.disabled) * cols.length
+  check(c.visible <= 500000 && fields === c.paired + c.single + c.missing &&
+    c.invalid_cells <= 2 * c.missing + c.single)
+}
+
+function checkBasis(r: RollingRow, ref: string, cfg?: StatPolicy) {
+  const basis = r.statistics
+  if (!cfg) {
+    check(basis === undefined)
+    return
+  }
+  check(basis && keys(basis.parts, Object.keys(cfg.metrics)) && keys(basis.shifts, ['paired', 'partial']))
+  const {home, away, parts, shifts} = basis
+  check((home === null || id(home)) && (away === null || id(away)) && (!home || home !== away))
+  for (const [k, item] of Object.entries(parts)) {
+    for (const side of ['home', 'away'] as const) {
+      const pair = item[side]
+      check(Array.isArray(pair) && pair.length === 2 && pair.every(x => valid(x, 0, 500000)))
+      check(basis[side] || !total(pair))
+      check(cfg.single_weight || pair[1] === 0)
+    }
+    const limit = Math.abs(cfg.metrics[k].scale) * cfg.clip * 2 + 1e-8
+    check(valid(item.paired, -limit, limit) && valid(item.partial, -limit, limit))
+    if (!item.home[0] && !item.away[0]) check(!item.paired)
+    if (!item.home[1] && !item.away[1]) check(close(item.paired, item.partial))
+  }
+  for (const k of ['paired', 'partial'] as const) {
+    const sum = total(Object.values(parts).map(x => x[k]))
+    const shift = Math.min(cfg.max_shift, Math.max(-cfg.max_shift, sum))
+    check(close(shifts[k], shift) && vector(r.models[k]))
+    const p = r.models[ref]
+    const values = [p[0] * Math.exp(shift), p[1], p[2] * Math.exp(-shift)]
+    check(r.models[k].every((x, i) => close(x, values[i] / total(values))))
+  }
+}
+
+export function statGroup(basis: StatBasis) {
+  const parts = Object.values(basis.parts)
+  const hasPair = parts.some(x => x.home[0] > 0 || x.away[0] > 0)
+  const hasSingle = parts.some(x => x.home[1] > 0 || x.away[1] > 0)
+  return hasSingle ? hasPair ? 'mixed' : 'single' : hasPair ? 'paired' : 'none'
+}
+
 export function checkRolling(doc: Rolling): Rolling {
   check(doc.eligible === false && doc.schema === 'forecast-rolling/1' &&
     Array.isArray(doc.rows) && doc.rows.length > 0 && doc.rows.length <= 100000)
@@ -162,10 +242,12 @@ export function checkRolling(doc: Rolling): Rolling {
     check([cfg.memory_days, cfg.rating_days, cfg.variance_days].every(x => valid(x, .1, 36500)))
     check([cfg.variance, cfg.noise, cfg.global_shrink, cfg.league_shrink].every(x => valid(x, 1e-6, 1e6)))
   }
+  checkStats(doc)
   let day = ''
   const seen = new Set<string>()
   for (const row of doc.rows) {
     validateRow(row, p, at, !!doc.history_policy)
+    checkBasis(row, p.reference, doc.stat_policy)
     check(row.day >= day && !seen.has(row.key))
     day = row.day
     seen.add(row.key)

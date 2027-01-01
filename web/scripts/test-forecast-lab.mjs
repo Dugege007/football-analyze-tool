@@ -128,3 +128,32 @@ for (const mutate of [
   assert.throws(() => parseLocal(JSON.stringify(bad)), 'accepted invalid rolling document: ' + String(mutate))
 }
 console.log('rolling forecast checks passed')
+
+const statDemo = readFileSync(new URL('../src/forecast/stats-demo.json', import.meta.url), 'utf8')
+const stats = parseLocal(statDemo)
+assert.equal(stats.observations.visible, 4)
+assert.equal(stats.rows[0].statistics.shifts.partial, 0)
+assert.equal(stats.rows[1].statistics.shifts.paired, 0)
+assert(stats.rows[1].statistics.shifts.partial < 0)
+assert(stats.rows[2].statistics.parts.shots.home[0] > 0)
+for (const mutate of [
+  d => { delete d.stat_policy },
+  d => { delete d.rows[1].statistics },
+  d => { d.stat_policy.max_shift = 0 },
+  d => { d.stat_policy.metrics.on_target.prior[0] = 52 },
+  d => { d.observations.missing++ },
+  d => { d.observations.invalid_cells = 300 },
+  d => { d.stat_policy.single_weight = 0 },
+  d => { d.rows[1].statistics.shifts.partial = 0 },
+  d => { d.rows[2].statistics.parts.shots.partial += 5 },
+  d => { d.rows[1].statistics.parts.shots.home = [-1, 0] },
+  d => { d.rows[1].statistics.away = null },
+  d => { d.rows[1].statistics.parts.shots.away[1] = 0 },
+  d => { d.rows[0].statistics.parts.corners = {} },
+  d => { d.rows.at(-1).statistics = d.rows[0].statistics },
+]) {
+  const bad = JSON.parse(statDemo)
+  mutate(bad)
+  assert.throws(() => parseLocal(JSON.stringify(bad)), 'accepted invalid statistics: ' + String(mutate))
+}
+console.log('partial statistics checks passed')

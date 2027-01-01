@@ -1,20 +1,51 @@
 import { useMemo, useState } from 'react'
 import { at, diff, fmt, pct } from './labels'
-import { mixes, summarize, type Rolling, type RollingRow } from './rolling'
+import { mixes, summarize, statGroup, type StatBasis, type Rolling, type RollingRow } from './rolling'
 import './rolling.css'
 
 const methods = { fixed: '固定先验', overall: '总体学习', league: '按赛事学习', reference: '同场参照' }
 const targets = ['主胜', '平局', '客胜']
 const price = { accepted: '已接收，开球日结束后可学习', disabled: '零权重', late: '超过截止', absent: '暂无可见报价' }
-const identity = (r: RollingRow) => r.display ? r.display.home + ' 对 ' + r.display.away
-  : r.history ? (r.history.home ?? '未知主队') + ' 对 ' + (r.history.away ?? '未知客队') : r.league
-const name = (k: string, teams: boolean) =>
-  teams && k === 'context' ? '赛事先验' : teams && k === 'team' ? '球队实力' : k
+const identity = (r: RollingRow) => {
+  if (r.display) return r.display.home + ' 对 ' + r.display.away
+  const info = r.history ?? r.statistics
+  return info ? (info.home ?? '未知主队') + ' 对 ' + (info.away ?? '未知客队') : r.league
+}
+const name = (k: string, doc: Rolling) => {
+  if (doc.stat_policy && k === 'paired') return '只用成对统计'
+  if (doc.stat_policy && k === 'partial') return '纳入单边统计'
+  return doc.history_policy && k === 'context' ? '赛事先验' : doc.history_policy && k === 'team' ? '球队实力' : k
+}
+
+const metrics: Record<string, string> = { shots: '射门', on_target: '射正', goals: '进球', corners: '角球', xg: '预期进球' }
+const groups = { paired: '只有成对资料', single: '只有单边资料', mixed: '两类都有', none: '暂无历史' }
+const count = (n: number) => n > 0 && n < .005 ? '<0.01' : fmt(n, 2)
+
+function Evidence({basis}: {basis: StatBasis}) {
+  const group = statGroup(basis)
+  return <section className="roll-basis" aria-label="过去的技术统计">
+    <h3>赛前技术统计依据 · {groups[group]}</h3>
+    {group === 'none' ? <div>两队均无可用记录，两种方式沿用参照概率。</div> : <>
+      <div>折算场数按「成对 / 单边」列出。正偏移偏向主队，负偏移偏向客队。</div>
+      <div className="roll-scroll" tabIndex={0} role="region" aria-label="各项历史贡献">
+        <table className="roll-score"><thead><tr><th>统计项</th><th>主队场数</th><th>客队场数</th><th>成对偏移</th><th>含单边偏移</th></tr></thead>
+          <tbody>{Object.entries(basis.parts).map(([key, x]) =>
+            <tr key={key}><th scope="row">{metrics[key]}</th>
+              <td data-label="主队场数">{x.home.map(count).join(' / ')}</td>
+              <td data-label="客队场数">{x.away.map(count).join(' / ')}</td>
+              <td data-label="成对偏移">{diff(x.paired, 4)}</td>
+              <td data-label="含单边偏移">{diff(x.partial, 4)}</td></tr>)}</tbody>
+        </table>
+      </div>
+      <div>限幅后的对数偏移　成对 <b>{diff(basis.shifts.paired, 4)}</b>　含单边 <b>{diff(basis.shifts.partial, 4)}</b></div>
+    </>}
+  </section>
+}
 
 function Summary({rows, doc}: {rows: RollingRow[], doc: Rolling}) {
   const data = useMemo(() => summarize(rows), [rows])
   const [metric, setMetric] = useState<'nll' | 'brier'>('nll')
-  const ref = doc.policy.reference, teams = !!doc.history_policy
+  const ref = doc.policy.reference
   const base = data.metrics.reference?.[metric]
   const candidates = Object.keys(data.candidates).sort((a, b) => Number(a !== ref) - Number(b !== ref))
   const metricLabel = metric === 'nll' ? 'NLL' : 'Brier'
@@ -35,7 +66,7 @@ function Summary({rows, doc}: {rows: RollingRow[], doc: Rolling}) {
         </select>
       </label>
     </div>
-    <p>参照为 <b>{name(ref, teams)}</b>。差值为本方法减参照，负值表示误差降低。每个候选只与自己覆盖并已计分的比赛比较。</p>
+    <p>参照为 <b>{name(ref, doc)}</b>。差值为本方法减参照，负值表示误差降低。每个候选只与自己覆盖并已计分的比赛比较。</p>
     {!data.scored ? <p role="status">这些比赛暂不可评分，可切换到单场复查看预测。</p> : null}
     <h3 className="roll-head">三种混合</h3>
     <div className="roll-scroll" tabIndex={0} role="region" aria-label="混合误差">
@@ -45,7 +76,7 @@ function Summary({rows, doc}: {rows: RollingRow[], doc: Rolling}) {
     <div className="roll-scroll" tabIndex={0} role="region" aria-label="候选误差">
       <table className="roll-score">{head}<tbody>{candidates.map(k => {
         const c = data.candidates[k]
-        return line(k, name(k, teams) + (k === ref ? ' · 参照' : ''), c.n, c.scored, c[metric],
+        return line(k, name(k, doc) + (k === ref ? ' · 参照' : ''), c.n, c.scored, c[metric],
           metric === 'nll' ? c.reference_nll : c.reference_brier)
       })}</tbody></table>
     </div>
@@ -59,7 +90,7 @@ function Match({r, doc}: {r: RollingRow, doc: Rolling}) {
   return <>
     <section className="fl-panel">
       <div className="fl-line">
-        <div><h2>{r.key}</h2><small>{(r.history || r.display) && identity(r) + '　·　'}
+        <div><h2>{r.key}</h2><small>{(r.history || r.statistics || r.display) && identity(r) + '　·　'}
           {r.display ? r.display.league + ' · ' : '赛事 '}{r.league}</small></div>
         <label className="fl-pick"><span>混合方式</span>
           <select value={mix} aria-label="混合方式" onChange={e => setMix(e.target.value as typeof mix)}>
@@ -80,12 +111,13 @@ function Match({r, doc}: {r: RollingRow, doc: Rolling}) {
         {!basis.home_mass && !basis.away_mass && <div>双方均无可用球队报价，球队实力先用赛事先验。</div>}
         <div>本场报价　{price[basis.price]}{basis.price === 'accepted' && ' · 学习权重 ' + pct(basis.strength)}。本场球队估计只使用过去的报价。</div>
       </div>}
+      {r.statistics && <Evidence basis={r.statistics}/>}
       <h3 className="roll-head">候选与本场份额</h3>
       <div className="roll-scroll" tabIndex={0} role="region" aria-label="本场候选概率">
         <table className="roll-share"><thead><tr><th>候选</th><th>主胜</th><th>平局</th><th>客胜</th><th>份额</th><th>本赛事 / 总体</th></tr></thead>
           <tbody>{Object.keys(doc.policy.priors).map(k => {
             const p = r.models[k], n = r.prediction.support[k]
-            return <tr key={k}><th scope="row">{name(k, !!basis)}{k === ref && ' · 参照'}</th>
+            return <tr key={k}><th scope="row">{name(k, doc)}{k === ref && ' · 参照'}</th>
               {p ? <>{p.map((x, i) => <td data-label={targets[i]} key={i}>{pct(x)}</td>)}
                 <td data-label="份额"><b>{pct(prediction.shares[k])}</b></td>
                 <td data-label="本赛事 / 总体">{n ? fmt(n.league,1) + ' / ' + fmt(n.overall,1) : '—'}</td></>
@@ -111,6 +143,7 @@ function Review({rows, doc, wanted}: {rows: RollingRow[], doc: Rolling, wanted?:
   const [key, choose] = useState(wanted ?? '')
   const q = query.trim().toLowerCase()
   const choices = q ? rows.filter(r => [r.day, r.league, r.key, r.history?.home, r.history?.away,
+    r.statistics?.home, r.statistics?.away,
     r.display?.home, r.display?.away, r.display?.league]
     .some(v => v?.toLowerCase().includes(q))) : rows
   const index = Math.max(0, choices.findIndex(r => r.key === key))
@@ -140,12 +173,15 @@ export default function RollingLab({doc, wanted, demo}: {doc: Rolling, wanted?: 
   const [tab, setTab] = useState(wanted ? 1 : 0)
   const [status, setStatus] = useState('')
   const [quote, setQuote] = useState('')
+  const [coverage, setCoverage] = useState('')
+  const obs = doc.observations
   const rows = useMemo(() => doc.rows.filter(r => (!month || r.day.startsWith(month)) &&
     (!league || r.league === league) && (!quote || r.history?.price === quote) &&
+    (!coverage || (r.statistics && statGroup(r.statistics) === coverage)) &&
     (!status || (status === 'pending' ? !r.feedback :
       status === 'scored' ? r.feedback : status === 'only' ? r.feedback?.strength === 0 :
       status === 'full' ? r.feedback?.strength === 1 : r.feedback && r.feedback.strength > 0 && r.feedback.strength < 1))),
-    [doc, month, league, status, quote])
+    [doc, month, league, status, quote, coverage])
   const scored = rows.filter(r => r.scores).length
   const missing = wanted && !doc.rows.some(r => r.key === wanted)
   const leagues = useMemo(() => {
@@ -180,8 +216,15 @@ export default function RollingLab({doc, wanted, demo}: {doc: Rolling, wanted?: 
         <option value="">全部状态</option><option value="accepted">截止前收到</option>
         <option value="absent">未收到</option><option value="late">迟到</option><option value="disabled">零权重</option>
       </select></label>}
+      {doc.stat_policy && <label>统计依据<select aria-label="统计依据" value={coverage} onChange={e => setCoverage(e.target.value)}>
+        <option value="">全部资料</option>
+        {Object.entries(groups).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+      </select></label>}
       <div role="status"><b>{rows.length} 场</b><small>计分 {scored}　未决 {rows.length - scored}</small></div>
     </section>
+    {obs && doc.stat_policy && <p className="fl-context">全档可见观测 {obs.visible} 场，零权 {obs.disabled} 场。
+      其余逐项计数，成对 {obs.paired}、单边 {obs.single}、缺项 {obs.missing}，无效单元 {obs.invalid_cells}。
+      单边权重 {pct(doc.stat_policy.single_weight)}。上方筛选只影响预测比较。</p>}
     {!rows.length ? <p className="fl-empty">没有符合条件的比赛，请调整筛选条件。</p> :
       tab === 0 ? <Summary doc={doc} rows={rows}/> : <Review doc={doc} rows={rows} wanted={wanted}/>}
   </div>
