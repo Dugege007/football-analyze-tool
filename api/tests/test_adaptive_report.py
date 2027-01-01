@@ -70,6 +70,23 @@ def test_old_file_policy_and_separate_supplements(monkeypatch, tmp_path):
     assert not actual["eligible"]
 
 
+def test_explicit_policy_section_is_isolated_and_never_falls_back(monkeypatch, tmp_path):
+    src, a, b = [tmp_path / (k + ".json") for k in ("config", "a", "b")]
+    config = CLI.parents[2] / "config" / "strategy_params.example.json"
+    template = json.loads(config.read_bytes())["ForecastAdaptive"]
+    params = example()["params"]
+    assert set(template) == set(params) and all(v is None for v in template.values())
+    for invalid in (template, None):
+        src.write_text(encode({"ForecastAdaptive": invalid}), encoding="utf-8")
+        with pytest.raises(SystemExit):
+            run_cli(monkeypatch, "--demo", "--policy", src, "--out", a)
+        assert not a.exists()
+    src.write_text(encode({"ForecastAdaptive": params, "unrelated": "omit-me"}), encoding="utf-8")
+    run_cli(monkeypatch, "--demo", "--policy", src, "--out", a)
+    run_cli(monkeypatch, "--demo", "--out", b)
+    assert a.read_bytes() == b.read_bytes() and b"omit-me" not in a.read_bytes()
+
+
 def test_future_extension_preserves_all_earlier_decisions_and_as_of_versions():
     data = example()
     before = deepcopy(data)

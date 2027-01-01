@@ -8,6 +8,8 @@
   "ForecastLab": {"pressure": null, "learning": {"minimum": null, "ridge": null, "tail_prior": null},
                   "context": {"window": null, "rating_step": null},
                   "ensemble": {"members": null, "coverage": null}},
+  "ForecastAdaptive": {"weights": null, "half_life": null, "fresh_hours": null, "shrink": null,
+                       "team_prior": null, "global_prior": null, "learning_rate": null},
   "N5": {"window_days": null, "half_life_days": null, "min_team_n": null, "min_league_n": null,
          "min_team_wn": null, "min_league_wn": null, "edge_delta": null}
 }

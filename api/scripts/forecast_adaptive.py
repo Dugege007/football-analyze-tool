@@ -23,6 +23,14 @@ def read(path):
     return parse(raw.decode("utf-8-sig"))
 
 
+def read_policy(path):
+    config = read(path)
+    require(isinstance(config, dict), "policy object required")
+    params = config.get("ForecastAdaptive", config)
+    require(isinstance(params, dict), "ForecastAdaptive object required")
+    return params
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     base = parser.add_mutually_exclusive_group(required=True)
@@ -34,7 +42,7 @@ def main():
     parser.add_argument("--received", help="actual receipt time for raw schedule JSON")
     parser.add_argument("--supplement", type=Path, action="append", default=[], help="adaptive-sources/1 file")
     parser.add_argument("--lab-prices", type=Path, action="append", default=[], help="archived lab quotes only")
-    parser.add_argument("--policy", type=Path, help="explicit settings for historical research")
+    parser.add_argument("--policy", type=Path, help="explicit settings or a file with a ForecastAdaptive section")
     parser.add_argument("--display", type=Path, help="retrospective names for display only")
     parser.add_argument("--grace-minutes", type=int, default=0, help="late sensitivity only (0..10)")
     parser.add_argument("--out", type=Path, required=True, help="new local JSON file")
@@ -65,7 +73,7 @@ def main():
             receipts, skipped = lab_prices(data, read(path))
             supplements.append(receipts)
             omissions.extend(skipped)
-        report = study(data, read(args.policy) if args.policy else None, supplements,
+        report = study(data, read_policy(args.policy) if args.policy else None, supplements,
                        args.grace_minutes, omissions, read(args.display) if args.display else None)
         overall = report["evaluation"]["overall"]
         summary = dict(rows=overall["n"], routes=overall["routes"], scored=overall["scored"],

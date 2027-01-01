@@ -26,6 +26,7 @@
 | N4 | `generate_shadow_predictions.py` | `dev_abs`、`open_upper_water_min` |
 | S8 | `generate_shadow_predictions.py` | `upper_water_change_max`、`euro_flat_rel`、`jc_flat_rel`、`level_rank_diff_max` |
 | ForecastLab | [本机预测实验](schema/forecast-lab.md)显式传入，独立于默认预测 | `pressure` 压力扣减；`learning.minimum` 已知最低训练场数、`ridge` 正则强度、`tail_prior` 幅度先验样本权重。可选 `context.window` 球队近期场数及对手先验权重，`rating_step` 实力更新步长。可选 `ensemble.members` 为至少两个不同的成员名，`coverage` 为目标覆盖率，取值大于 0 且不超过 1。均须配合 `learning`，不使用的可选对象整节移除 |
+| ForecastAdaptive | [自适应预测](schema/forecast-adaptive.md)显式传入 `--policy`，只提取本节，也可独立传本节内容或使用新输入内的 `params` | `weights` 为单源比分权重候选，`half_life`、`fresh_hours` 控制比赛历史和报价时效，`shrink` 用于收缩，`team_prior`、`global_prior` 为球队及整体先验样本量，`learning_rate` 为学习率。只供本机复盘，不自动加载 |
 | N5 | `scripts/model/dc_model.py`、`api/app/shadow_evaluable.py` | `window_days`、`half_life_days`、`min_team_n`、`min_league_n`、`min_team_wn`、`min_league_wn`、`edge_delta` |
 
 每个键的含义见对应脚本里的注释和 `docs/schema/` 下的方法论文档。文档里出现的具体数字已被替换为“…”。
