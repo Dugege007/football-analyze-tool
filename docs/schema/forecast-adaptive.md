@@ -40,6 +40,49 @@
 - 过度相信有偏输入时，回查来源相对误差、有效来源数和模型分歧。改变未来资料须不影响过去预测。只有事后版本的资料仅用于复核。
 - 出现导入或渲染异常时保留原件，另建报告。回退只停用新增命令或界面，不迁移业务库或修改旧封存。
 
-## 7. 进度
+## 7. 如何使用
+
+在项目根使用已安装 API 依赖的 Python，输出位置须在已有的本机目录中，文件名须未占用。命令只读取显式文件。
+
+```powershell
+python api/scripts/forecast_adaptive.py --demo --out data/adaptive-demo.json
+python api/scripts/forecast_adaptive.py --example --out data/adaptive-input.json
+python api/scripts/forecast_adaptive.py --input data/adaptive-input.json --out data/adaptive-replay.json
+python api/scripts/forecast_adaptive.py --example-policy --out data/adaptive-policy.json
+```
+
+前两条分别输出虚构结果与可编辑的完整输入。第三条用相同的虚构输入重算。第四条单独写出虚构参数示例。转录真实资料时将输入标为 `history`，按用途另存参数。调用原[分级历史样例](forecast-quality.md)时显式传入新的参数文件，旧参数保持原义。
+
+```powershell
+python api/scripts/forecast_adaptive.py --input data/quality-input.json --policy data/adaptive-policy.json --out data/adaptive.json
+python api/scripts/forecast_adaptive.py --input data/quality-input.json --policy data/adaptive-policy.json --supplement data/extra.json --grace-minutes 5 --out data/another.json
+```
+
+`--supplement` 可重复，指向与完整示例中 `supplements` 数组任一元素相同的独立对象。默认无宽限，`--grace-minutes` 取 0 至 10 的整数。非零值保留原截止后至宽限终点且距开球至少 50 分钟的报价，按迟到降权、单独计数。对照时每次只改变一个因素。
+
+### 本机赛程快照
+
+使用已有的中国竞彩普通与整数让球胜平负赛程响应。原文需有 `value.matchInfoList[].subMatchList[]`，业务日、周编号、场次 ID、开球与在售状态可核。下例时间是虚构示范，须替换为实际接收时刻。无时钟不补。也可读包含 `time`、`done`、`server`、原文 `sha256` 及 Base64 `body` 的 JSON 或其 gzip，已有回执时省略 `--received`。请求开始不晚于结束，服务器时钟与结束相差不足三分钟时取较晚者。
+
+```powershell
+python api/scripts/forecast_adaptive.py --sporttery data/schedule.json --received 2024-01-01T12:00:00+08:00 --policy data/adaptive-policy.json --out data/schedule-report.json
+```
+
+### 字段与模型
+
+| 字段 | 约定 |
+| --- | --- |
+| 输入 | `adaptive-input/1` 含 `mode`、`rows`、`params` 和可选 `supplements`。比赛行沿用旧格式，可加 `league`、`home_name`、`away_name`。赛后才出现的名称不应用于赛前配对 |
+| 补充 | `adaptive-sources/1` 含 `quotes`、`results` 两个数组。普通精确引用带 `key,fixture,kickoff,home,away`。无键报价只给同一 `league,kickoff,home,away`，按显示名比较主客。可用 Unicode 归一、去标点空格、忽略大小写。近似比对要求两侧相似度各至少 0.9、数字相同、短名精确、唯一且优于反向。无键报价影响减半，不能定亚洲档或结果 |
+| 报价 | 每条带 `source,family,digest,received,market`，可附 `published`。来源族用真实上游，同一机构转载用同名。原始三项 `three` 和整数让球 `integer` 提供 `odds` 数组，后者另带整数 `line`。亚洲目标 `asian` 只给四分之一球整数 `line`。各族按发布时间择新，无发布时间以收件为准。同刻同族冲突不使用 |
+| 比分 | 结果沿用原身份、证明和比分。复核 `review` 只作后验评价。单源 `single` 无核准时钟。核准 `verified` 必须有 `cleared`。撤销 `withdrawn` 无比分及核准时钟。核准与撤销优先于单源，取可见版本中发布时间最新者，同刻矛盾退出。追加须保留旧版本 |
+| 参数 | `weights` 为从 0 到 1 的递增档位，2 至 11 档，均匀初始份额。`half_life` 是历史比赛半衰天数，`fresh_hours` 是报价时效半衰小时。`global_prior` 与 `team_prior` 是整体与球队的先验样本量。`shrink` 控制来源、校正与反馈收缩。`learning_rate` 为指数加权学习率，设为 0 保留初始比例 |
+| 评分 | `three`、`five` 是按模型保存的概率。`loss` 不给未决行打分。`evaluation.overall` 列覆盖、评分、相对实际等权及整体频率的共同样本差。`new`、`lost` 是仅一方有分数的数量。`breakdown` 按标签、月份、路线和证据等级分列。`verified_grid` 仅比较已核结果，含固定权重与滚动学习对零权重的同场差。损失差为负表示改善 |
+
+每个训练日重新选择可见版本并计算时间权重，赛后更正不会倒灌到旧日。各档训练收缩频率、主客同角色战绩、进攻与对方防守均值的泊松模型、市场主平客偏差校正。先按专家分别学习单源各档的影响，再按当场路线融合。过去已核赛果中，候选和参照同场负对数损失差按时间加权累积为 R，有效总权重为 W，份额正比于先验乘 `exp(-learning_rate × R × W / (W + shrink))`。学习到的档位均值只概括混合份额，实际融合的是逐档概率。仅复核和单源结果不能奖励自身的模型。
+
+市场报价分配时，同场其他机构的平均相对误差经历史收缩后调整来源影响力，再考虑时效、匹配度、估算深度、分歧与迟到。有效家数取权重平方和的倒数。先在报价与战绩之间分配影响，再在内部拆分，避免给同一份报价的多个修正重复计票。无历史无报价时只列均匀参照。无实际让球档时只给三态。各候选五态由对应三态反解进球差并按实收档位投影，失败只影响该候选。
+
+## 8. 进度
 
 进度与复验记录以[原任务表](analysis-tool-tasks.md#fat-022)为准。

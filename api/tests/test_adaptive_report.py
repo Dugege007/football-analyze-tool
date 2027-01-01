@@ -1,0 +1,134 @@
+"""The history report is replayable, paired and off by default."""
+import json
+import math
+import runpy
+import sys
+from copy import deepcopy
+from pathlib import Path
+
+import pytest
+
+from app.adaptive_forecast.demo import example
+from app.adaptive_forecast.report import loss, metric, paired, study
+from app.forecast_lab.schema import encode
+
+CLI = Path(__file__).parents[1] / "scripts/forecast_adaptive.py"
+
+
+def run_cli(monkeypatch, *args):
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setattr(sys, "argv", [str(CLI), *map(str, args)])
+    runpy.run_path(str(CLI), run_name="__main__")
+
+
+def test_demo_replays_after_save_and_reload_and_keeps_old_file(monkeypatch, tmp_path):
+    target, a, b = [tmp_path / (k + ".json") for k in ("demo", "a", "b")]
+    run_cli(monkeypatch, "--example", "--out", target)
+    run_cli(monkeypatch, "--input", target, "--out", a)
+    run_cli(monkeypatch, "--demo", "--out", b)
+    assert a.read_bytes() == b.read_bytes()
+    doc = json.loads(b.read_text("utf-8"))
+    assert doc["schema"] == "forecast-adaptive/1" and doc["mode"] == "demo"
+    assert not doc["eligible"] and doc["grace"] == 0
+    assert doc["evaluation"]["overall"]["scored"] == 11
+    assert set(doc["evaluation"]["breakdown"]["month"]) == {"2024-01", "2024-02"}
+    assert len(doc["rows"][2]["result"]["versions"]) == 2
+    saved = target.read_bytes()
+    with pytest.raises(SystemExit, match="choose a new"):
+        run_cli(monkeypatch, "--demo", "--out", target)
+    assert target.read_bytes() == saved
+
+
+@pytest.mark.parametrize("payload", ['{"mode":"history","mode":"live"}', '{"rows":[NaN]}', '[]', 'null'])
+def test_malformed_or_wrong_mode_does_not_create_output(payload, tmp_path, monkeypatch):
+    src = tmp_path/"bad.json"
+    src.write_text(payload)
+    result = tmp_path/"out.json"
+    with pytest.raises(SystemExit):
+        run_cli(monkeypatch, "--input", src, "--out", result)
+    assert not result.exists()
+
+
+def test_old_file_policy_and_separate_supplements(monkeypatch, tmp_path):
+    src, policy, extra, report = [tmp_path / (k+".json") for k in ("src", "policy", "extra", "report")]
+    data = example()
+    policy.write_text(encode(data.pop("params")), encoding="utf-8")
+    extra.write_text(encode(data.pop("supplements")[0]), encoding="utf-8")
+    data.pop("schema")
+    data.update(mode="history", params={"weights": [0, 1]})
+    src.write_text(encode(data), encoding="utf-8")
+    with pytest.raises(SystemExit, match="policy required"):
+        run_cli(monkeypatch, "--input", src, "--out", report)
+    run_cli(monkeypatch, "--input", src, "--policy", policy, "--supplement", extra,
+            "--grace-minutes", 5, "--out", report)
+    actual = json.loads(report.read_bytes())
+    assert actual["mode"] == "history"
+    assert actual["policy"]["weights"] == [0, .5, 1]
+    assert actual["evaluation"]["overall"]["late"] == 1
+    assert actual["evaluation"]["overall"]["routes"]["estimate"] == 2
+    assert actual["rows"][8]["evidence"]["sources"][0]["late"]
+    assert not actual["eligible"]
+
+
+def test_future_extension_preserves_all_earlier_decisions_and_as_of_versions():
+    data = example()
+    before = deepcopy(data)
+    before["rows"] = before["rows"][:5]
+    before["supplements"] = []
+    left, right = study(before), study(data)
+    assert left["days"] == right["days"][:5]
+    assert left["rows"][2]["result"]["kind"] == "single"
+    assert right["rows"][2]["result"]["kind"] == "verified"
+    for a, b in zip(left["rows"], right["rows"]):
+        for k in set(a) - {"result", "loss"}:
+            assert a[k] == b[k]
+    assert left["source"] != right["source"]
+
+
+def test_error_means_exclude_pending_and_pair_the_same_rows():
+    report = study(example())
+    overall = report["evaluation"]["overall"]["three"]
+    d = overall["adaptive"]["vs_market"]
+    scores = [r["loss"]["three"] for r in report["rows"] if "market" in r["loss"].get("three", {})]
+    assert d["common"] == len(scores)
+    assert d["new"] == overall["adaptive"]["n"] - len(scores)
+    assert d["lost"] == 0 and overall["adaptive"]["coverage"] == overall["adaptive"]["n"] + 1
+    for name in ("nll", "brier"):
+        assert d[name] == pytest.approx(sum(s["adaptive"][name]-s["market"][name] for s in scores)/len(scores))
+    grid = report["evaluation"]["verified_grid"]["global"]
+    assert grid[0]["vs_zero"]["nll"] == 0 and grid[-1]["weight"] == "learned"
+    assert grid[0]["n"] == report["evaluation"]["overall"]["labels"]["verified"]
+
+
+def test_infinite_losses_and_no_overlap_do_not_fake_improvement():
+    a, b = loss([0, 1, 0], 0), loss([.5, .5, 0], 0)
+    assert metric([a, b]) == dict(infinite=1, n=2, nll=None, brier=1.25)
+    assert b["nll"] == math.log(2)
+    assert paired({"a": a}, {"a": b})["nll"] is None
+    assert paired({"a": b}, {"b": b}) == dict(nll=None, brier=None, common=0, new=1, lost=1)
+
+
+def test_history_without_results_and_posthoc_only_evaluation():
+    data = example()
+    for row in data["rows"]:
+        row["result"] = None
+    data["supplements"][0]["results"] = []
+    a = study(data)
+    assert not a["evaluation"]["overall"]["scored"] and not a["evaluation"]["verified_grid"]
+    r = deepcopy(example()["rows"][0]["result"])
+    del r["cleared"]
+    data["rows"][0]["result"] = dict(r, kind="review")
+    b = study(data)
+    assert a["days"] == b["days"]
+    assert b["evaluation"]["overall"]["scored"] == 1
+    assert a["rows"][1:] == b["rows"][1:]
+
+
+def test_mismatched_results_go_to_quarantine():
+    data = example()
+    data["supplements"][0]["results"][0]["fixture"] = "other"
+    doc = study(data)
+    assert doc["rejected"][0]["reason"] == "result_identity"
+    assert doc["rows"][2]["result"]["kind"] == "single"
+    with pytest.raises(ValueError, match="offline"):
+        study(dict(data, mode="live"))
