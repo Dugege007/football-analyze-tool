@@ -105,3 +105,19 @@ npm run forecast:html -- ../data/team-rolling.json ../data/team-rolling.html
 2. 射门、射正、角球、预期进球等按列处理，只有一侧缺失就只给有值的一侧记低权信息。无效单元不连累有效项。两侧均有值才用于更新联赛主客均值。异常字段、因双方缺失跳过的项目和采用单边的项目分开计数，红牌与来源质量按显式系数折算。
 3. 以用户提供的参照概率为起点。对每列计算双方各自超出所在联赛主、客惯常数量的差，按总量校正后截断。缺一侧时把该侧偏差置零，仅在分母使用其历史均值。用衰减、折算与收缩后的球队累积偏差估计主客差。逐项乘系数并限制总调整，再对主胜和客胜的对数概率加、减该调整，三项重新归一。
 4. 产生 `paired`（成对）与 `partial`（包含单边）两份判断，均保留原始候选。没有新增资料时，概率应与相同依据下的候选完全一致。输出记录各项方向、折算场数及当时修正。页面展示依据缺失及补充幅度。输入输出仍为本机新文件，无日常采集、线上配置或系统交易。
+
+## 复核单边统计
+
+```powershell
+python api/scripts/forecast_rolling.py example --stats --out data/stats-example.json
+python api/scripts/forecast_rolling.py stats --input data/stats-example.json --at 2024-03-07T00:00:00+08:00 --out data/stats-report.json
+```
+
+修改示例时保留 `forecast-stats/1`。文件包括以下内容。
+
+- `policy` 和 `rows` 沿用概率面板。每场须有 `home`、`away` 字符串 ID 或空值。已有可信的主平客预测作为 `policy.reference`。在先验中留出 `paired` 和 `partial`，两者均由程序生成。只有比分的基准和含报价的基准宜分别验证。
+- `observations` 可加入早于首日的历史比赛。每条用 `key`、`league`、`home`、`away` 和带时区的 `kickoff` 识别，禁止版本重复。与预测共用键时身份必须一致。同一条的各字段采用最晚实际收到时刻 `received`、可选核准时刻 `cleared`。学习在两者及开球后四小时全部经过后的首个北京零点开始。该时点前的统计不会改变预测。无时钟的档案须明确为假设回放。
+- 观测 `strength` 为 0 到 1。可选 `red` 仅在确定该场有红牌时填 true，确定没有填 false，不清楚时留空或省略。每列写在 `values` 中，取 `[主队值,客队值]`，不知道的一侧填 null，整列缺失直接省略。例如 `{"shots":[10,null],"corners":[4,6]}`。未出现的球员、球队或统计不能按零计。
+- `statistics.metrics` 声明使用的列及各列的主客先验均值 `prior`、有符号系数 `scale`。支持射门 `shots`、射正 `on_target`、角球 `corners`、预期进球 `xg`、进球 `goals`，单队非负上限分别为 100、50、60、15、30，除预期进球外都要求整数。单元越界、射正大于同侧射门时只隔离无效值。支持的列未配置时须先移出输入。
+- `statistics.half_life` 为折算质量半衰天数，`league_shrink`、`team_shrink` 为向先验均值、零偏差收缩的正场数。两侧超出先验均值的差除以双方总量加四的平方根并截在 ±`clip`。单边资料只计有值一方。其权重再乘 `single_weight`。遇红牌乘 `red_weight`，情况不详乘 `unknown_weight`。三项权重均可设 0 至 1。合成偏移限制在 ±`max_shift`。示例参数只供演示。
+- 输出 `observations` 为查阅时已可见的整份观测汇总，`disabled` 为零权记录数。其余按每场每列计成对、单边或缺项，并列无效单元数。单场 `statistics.parts` 的主、客两个数组各含成对与单侧的折算场数，`paired`、`partial` 为该列对两种方式的贡献，`shifts` 为限幅后的合计。已有基准或候选的上游用时仍须单独核实。
