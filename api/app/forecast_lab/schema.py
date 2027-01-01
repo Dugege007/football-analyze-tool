@@ -107,7 +107,7 @@ def _choose(row, cut, now):
     require(isinstance(row["batches"], list), "batches must be an array")
     for q in row["batches"]:
         fields(q, ("fixture", "revision", "home", "away", "digest", "source", "received", "odds",
-                   "lines"), ("total", "blocked", "quoted", "backfill"))
+                   "lines", "water"), ("total", "blocked", "quoted", "backfill"))
         when = proof(q)
         for name in ("blocked", "backfill"):
             require(type(q.get(name, False)) is bool, "invalid quote flag")
@@ -117,6 +117,10 @@ def _choose(row, cut, now):
                 require(isinstance(quote, list) and len(quote) == 3
                         and all(x is None or type(x) in (float, int) for x in quote),
                         "quote must be a numeric triple")
+        water = q["water"]
+        require(isinstance(water, dict) and water.keys() <= MARKETS
+                and all(v in {"actual", "tier_midpoint", "unknown"} for v in water.values()),
+                "invalid water metadata")
         if "total" in q:
             require(not line_problem(q["total"], total=True), "invalid goal line")
         if not _same_match(q, row):
@@ -152,7 +156,7 @@ def candidate(day, row, mode, now):
     if row.get("original_cut") is not None:
         cut = min(cut, timestamp(row["original_cut"]))
     info = {k: row[k] for k in ("key", "fixture", "league", "scope", "home", "away", "revision")}
-    info.update(day=day, kickoff=ko.isoformat(), cut=cut.isoformat())
+    info.update(day=day, mode=mode, kickoff=ko.isoformat(), cut=cut.isoformat())
     issues = []
     if row["revision"] or cut <= start or ko >= start + timedelta(days=2):
         issues.append("schedule_review")
@@ -182,6 +186,8 @@ def candidate(day, row, mode, now):
     odds = (quote or {}).get("odds", {})
     info["missing"] = [b for b in (*BOOKS, EXTRA) if not valid_odds(odds.get(b))]
     info["pin_problem"] = line_problem(pin) if pin is not None else "no_tick"
+    if pin and quote["water"].get("pinnacle") != "actual":
+        info["pin_problem"] = "water_missing"
     info["paired"] = not (issues or info["missing"] or info["pin_problem"])
     return info
 

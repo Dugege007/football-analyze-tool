@@ -18,6 +18,7 @@ def sample(day="2024-01-01", i=0, home="蓝港", away="林城", h=1):
     listing = dict(**stamp, source="example", digest=digest(key),
                    received=(at + timedelta(hours=8)).isoformat())
     q = dict(**teams, source="example", digest=digest([key, odds, lines]), odds=odds, lines=lines,
+             water={b: "actual" for b in BOOKS},
              received=(at + timedelta(hours=18, minutes=50)).isoformat())
     row = dict(**stamp, league="示例联赛", scope="league", listing=listing, batches=[q])
     received = (at + timedelta(hours=23)).isoformat()

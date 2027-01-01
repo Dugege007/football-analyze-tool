@@ -19,4 +19,11 @@ def market(row, pressure):
 
 def predict(day, rows, history, config):
     pressure = number(config["pressure"], 0, .5)
-    return [{} if r["reasons"] else {"market": market(r, pressure)} for r in rows]
+    results = [{} if r["reasons"] else {"market": market(r, pressure)} for r in rows]
+    if "n5" in config:
+        from . import n5
+        model = n5.fit(day, history, config["n5"])
+        for row, forecasts in zip(rows, results, strict=True):
+            if not row["reasons"]:
+                forecasts.update(n5.paired(model, row, pressure, config["n5"]))
+    return results
