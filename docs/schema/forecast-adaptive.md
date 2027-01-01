@@ -66,6 +66,10 @@ python api/scripts/forecast_adaptive.py --input data/quality-input.json --policy
 
 给编号补充可读名称时，用 `--display data/names.json` 传入单独的展示清单。每条包含 `key`、`fixture`、`kickoff`、`home`、`away`、`league`。前三项必须与赛程一致，后三项为显示文本。程序在完成预测和评价后才按键连接，不参与合并、近似匹配或训练，名称可来自事后核对。
 
+### 从旧工作台自动补源
+
+已有 `forecast-lab/1` 本机历史报告时，可附加 `--lab-prices data/lab.json`，可重复。程序只投影同一模式下的普通三项及证明，逐行核对场次、主客、开球、原截止与修订编号，再按上游族归并。原报告的预测、积分、赛果、经验参数和水位不会进入本轮。新文件不会增加主赛程以外的比赛。原报告缺报价、身份不符或目标清单外的行留有记录。每家来自同一上游时沿用同一个 `family`，提供方转载仍须由数据准备方核实。
+
 ### 本机赛程快照
 
 使用已有的中国竞彩普通与整数让球胜平负赛程响应。原文需有 `value.matchInfoList[].subMatchList[]`，业务日、周编号、场次 ID、开球与在售状态可核。下例时间是虚构示范，须替换为实际接收时刻。无时钟不补。也可读包含 `time`、`done`、`server`、原文 `sha256` 及 Base64 `body` 的 JSON 或其 gzip，已有回执时省略 `--received`。请求开始不晚于结束，服务器时钟与结束相差不足三分钟时取较晚者。

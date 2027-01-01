@@ -8,6 +8,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app.adaptive_forecast.demo import example
+from app.adaptive_forecast.evidence import lab_prices
 from app.adaptive_forecast.report import study
 from app.adaptive_forecast.sporttery import import_schedule
 from app.forecast_lab.schema import encode, parse, require
@@ -32,6 +33,7 @@ def main():
     base.add_argument("--example-policy", action="store_true", help="write a policy template")
     parser.add_argument("--received", help="actual receipt time for raw schedule JSON")
     parser.add_argument("--supplement", type=Path, action="append", default=[], help="adaptive-sources/1 file")
+    parser.add_argument("--lab-prices", type=Path, action="append", default=[], help="archived lab quotes only")
     parser.add_argument("--policy", type=Path, help="explicit settings for historical research")
     parser.add_argument("--display", type=Path, help="retrospective names for display only")
     parser.add_argument("--grace-minutes", type=int, default=0, help="late sensitivity only (0..10)")
@@ -43,7 +45,8 @@ def main():
             "keep reports outside web")
     require(not args.received or args.sporttery, "received is only for a raw schedule")
     if args.example or args.example_policy:
-        require(not (args.policy or args.supplement or args.grace_minutes or args.display), "template options conflict")
+        require(not (args.policy or args.supplement or args.grace_minutes or args.display or args.lab_prices),
+                "template options conflict")
         report = example()["params"] if args.example_policy else example()
         summary = dict(template=True)
     else:
@@ -58,6 +61,10 @@ def main():
         require(args.policy or (data.get("schema") == "adaptive-input/1" and "params" in data),
                 "explicit --policy required for legacy history and saved schedules")
         supplements.extend(read(p) for p in args.supplement)
+        for path in args.lab_prices:
+            receipts, skipped = lab_prices(data, read(path))
+            supplements.append(receipts)
+            omissions.extend(skipped)
         report = study(data, read(args.policy) if args.policy else None, supplements,
                        args.grace_minutes, omissions, read(args.display) if args.display else None)
         overall = report["evaluation"]["overall"]

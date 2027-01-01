@@ -198,6 +198,37 @@ def consolidate(game):
     game.notes.sort()
 
 
+def lab_prices(data, lab):
+    """Project archived ordinary prices only. Do not inspect the ledger's results or models."""
+    require(lab["schema"] == "forecast-lab/1" and lab["mode"] == data["mode"]
+            and lab["mode"] in ("history", "demo"), "incompatible lab report")
+    fixtures = {item["key"]: schedule(item) for item in data["rows"]}
+    quotes, skipped = [], []
+    for item in lab["rows"]:
+        key = identity(item["key"])
+        game, q = fixtures.get(key), item.get("quote")
+        if game is None:
+            skipped.append(dict(key=key, reason="outside_schedule"))
+            continue
+        if not q:
+            skipped.append(dict(key=key, reason="missing_batch"))
+            continue
+        if (item["mode"] != data["mode"] or item["day"] != game.day or not game.same(item)
+                or type(item["revision"]) is not int or item["revision"] != 0
+                or timestamp(item["cut"]) != game.cutoff or proof(q) >= game.cutoff
+                or any(q[k] != item[k] or type(q[k]) is not type(item[k])
+                       for k in ("fixture", "home", "away", "revision"))):
+            skipped.append(dict(key=key, reason="lab_mismatch"))
+            continue
+        require(isinstance(q["odds"], dict) and q["odds"].keys() <= {*BOOKS, "jc"},
+                "unsupported lab market")
+        match = {k: item[k] for k in IDS}
+        evidence = {k: q[k] for k in PROOF}
+        for family, odds in sorted(q["odds"].items()):
+            quotes.append(dict(match, **evidence, family=family, market="three", odds=odds))
+    return dict(schema="adaptive-sources/1", quotes=quotes, results=[]), skipped
+
+
 def assemble(rows, supplements=(), grace=0):
     """Return a deterministic fixture list and the unmatched supplemental receipts."""
     require(type(grace) is int and 0 <= grace <= 10, "grace must be 0..10 minutes")

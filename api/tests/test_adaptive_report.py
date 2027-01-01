@@ -163,3 +163,32 @@ def test_partial_prices_learn_from_unsettled_prior_days_only():
     for row in r[3:]:
         row["quote"] = None
     assert study(data)["rows"][2] == y
+
+
+def test_lab_quote_projection_preserves_identity_and_cannot_read_scores(monkeypatch, tmp_path):
+    from app.adaptive_forecast.evidence import lab_prices
+    data = example()
+    row = data["rows"][1]
+    batch = dict(row["quote"], home=row["home"], away=row["away"], revision=0,
+                 odds={"jc": [2.5, 3., 3.]})
+    record = dict(row, revision=0, quote=batch, mode="demo", cut=row["day"]+"T17:30+08:00")
+    lab = dict(schema="forecast-lab/1", mode="demo", rows=[record, dict(record, key="other")])
+    ok, notes = lab_prices(data, lab)
+    assert len(ok["quotes"]) == 1 and not ok["results"] and notes[0]["reason"] == "outside_schedule"
+    record.update(models={"bogus": 1}, goals=[15, 0], status="confirmed")
+    assert lab_prices(data, lab) == (ok, notes)
+    path = tmp_path / "workbench.json"
+    path.write_text(encode(lab), encoding="utf8")
+    out = tmp_path / "new.json"
+    run_cli(monkeypatch, "--demo", "--lab-prices", path, "--out", out)
+    doc = json.loads(out.read_bytes())
+    assert len(doc["rows"][1]["evidence"]["sources"]) == 3
+    assert doc["rows"][1]["result"]["goals"] == row["result"]["goals"]
+    assert doc["omissions"] == notes
+    with pytest.raises(ValueError, match="incompatible"):
+        lab_prices(data, dict(lab, mode="history"))
+    for field, value in (("revision", 1), ("home","other"), ("received", record["cut"])):
+        original = batch[field]
+        batch[field] = value
+        assert not lab_prices(data, lab)[0]["quotes"]
+        batch[field] = original
