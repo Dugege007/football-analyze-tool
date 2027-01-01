@@ -11,18 +11,25 @@ from .pool import RollingPool, validate_vectors
 
 
 MIXES = ("fixed", "overall", "league")
+RESERVED = {"__proto__", "constructor", "prototype"}
 
 
-def _row(r, cfg):
-    fields(r, ("key", "day", "league", "kickoff", "produced", "models"), ("result",))
+def window(r):
     day = midnight(r["day"])
     kickoff = timestamp(r["kickoff"])
     made = timestamp(r["produced"])
     require(day < kickoff < day + timedelta(days=2), "kickoff outside day")
-    require(day <= made < min(day + timedelta(hours=22), kickoff - timedelta(hours=1)),
-            "forecast must be on its business day before cutoff")
+    cutoff = min(day + timedelta(hours=22), kickoff - timedelta(hours=1))
+    require(day <= made < cutoff, "forecast must be on its business day before cutoff")
+    return day, kickoff, made, cutoff
+
+
+def _row(r, cfg):
+    fields(r, ("key", "day", "league", "kickoff", "produced", "models"), ("result",))
+    _, kickoff, made, _ = window(r)
     validate_vectors(r["models"], cfg)
-    record = dict(key=identity(r["key"]), day=r["day"], league=identity(r["league"]),
+    require(identity(r["league"]) not in RESERVED, "reserved group name")
+    record = dict(key=identity(r["key"]), day=r["day"], league=r["league"],
                   produced=made.isoformat(), kickoff=kickoff.isoformat(), models=r["models"])
     result = r.get("result")
     if result is not None:
@@ -87,6 +94,7 @@ def replay(data, at):
     limit = timestamp(at)
     cfg = data["policy"]
     pool = RollingPool(cfg)
+    require(not (RESERVED & cfg["priors"].keys()), "reserved model name")
     require(isinstance(data["rows"], list) and 0 < len(data["rows"]) <= 100000,
             "expected 1..100000 games")
     rows = []

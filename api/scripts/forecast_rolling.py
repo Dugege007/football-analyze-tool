@@ -10,6 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from app.forecast_lab.schema import encode, parse, require
 from app.rolling_forecast.panel import example, replay
 from app.rolling_forecast.snapshots import compare_receipts
+from app.rolling_forecast.teams import team_example, teams
 
 LIMIT = 64 * 1024 * 1024
 
@@ -22,11 +23,14 @@ def main():
     quotes.add_argument("--at", required=True, help="as-of time with UTC offset")
     quotes.add_argument("--project", action="store_true", help="write only the adaptive forecast input")
     quotes.add_argument("--out", type=Path, required=True)
-    panel = commands.add_parser("blend", help="compare walk-forward probability mixtures")
-    panel.add_argument("--input", type=Path, required=True)
-    panel.add_argument("--at", required=True, help="evaluation as-of time with UTC offset")
-    panel.add_argument("--out", type=Path, required=True)
+    for name, description in (("blend", "compare walk-forward probability mixtures"),
+                              ("teams", "estimate team ratings from earlier quotes")):
+        panel = commands.add_parser(name, help=description)
+        panel.add_argument("--input", type=Path, required=True)
+        panel.add_argument("--at", required=True, help="evaluation as-of time with UTC offset")
+        panel.add_argument("--out", type=Path, required=True)
     template = commands.add_parser("example", help="write a fictional forecast panel")
+    template.add_argument("--teams", action="store_true", help="write fictional team observations")
     template.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     out = args.out
@@ -39,13 +43,14 @@ def main():
         count = len(audit["projection"]["rows"])
         require(count or not args.project, "no projectable rows; inspect the audit report")
     elif args.action == "example":
-        data = example()
+        data = team_example() if args.teams else example()
         count = len(data["rows"])
     else:
         with args.input.open("rb") as stream:
             raw = stream.read(LIMIT + 1)
         require(len(raw) <= LIMIT, "input exceeds 64 MiB")
-        data = replay(parse(raw.decode("utf-8-sig")), args.at)
+        run = teams if args.action == "teams" else replay
+        data = run(parse(raw.decode("utf-8-sig")), args.at)
         count = len(data["rows"])
     content = (encode(data) + "\n").encode("utf-8")
     require(len(content) <= LIMIT, "output exceeds 64 MiB; reduce the sample or candidate count")

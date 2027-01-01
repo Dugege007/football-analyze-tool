@@ -144,12 +144,19 @@ def test_zero_learning_and_truncation_of_absent_models():
     dict(result=dict(actual=1, strength=.5, received="2024-03-01T19:00+08:00")),
     dict(result=dict(actual=1, strength=.5, received="2024-03-01T21:00+08:00",
                      cleared="2024-03-01T20:00+08:00")),
-    dict(key="example-2"), dict(unexpected=0)
+    dict(key="example-2"), dict(unexpected=0), dict(league="__proto__")
 ])
 def test_invalid_receipts_and_guesses_fail_closed(change):
     data = example()
     data["rows"][0].update(change)
     with pytest.raises(ValueError):
+        replay(data, AT)
+
+
+def test_reserved_names_do_not_produce_unreadable_reports():
+    data = example()
+    data["policy"]["priors"]["constructor"] = 1
+    with pytest.raises(ValueError, match="reserved model"):
         replay(data, AT)
 
 
