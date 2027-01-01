@@ -108,6 +108,13 @@ for (const mutate of [
   d => { d.history_policy.noise = 0 },
   d => { d.rows[1].display = {home: {}, away: 'A', league: 'B'} },
   d => { d.rows[0].history.away_mass = 1 },
+  d => {
+    const [first, , again] = d.rows
+    for (const k of ['day', 'produced', 'kickoff']) again[k] = first[k]
+    for (const k of ['received', 'cleared', 'ready']) again.feedback[k] = first.feedback[k]
+    d.rows[1].day = first.day
+    d.rows[1].produced = first.produced
+  },
   d => { d.rows[0].history.price = 'invisible' },
   d => { d.rows[1].key = d.rows[0].key },
   d => { d.rows[0].kickoff = '2024-03-01T13:00:00+08:00' },

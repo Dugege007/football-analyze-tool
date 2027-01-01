@@ -59,7 +59,7 @@ def test_rolling_admission_order_and_no_same_day_or_own_price_effect():
     edited = teams(change, AT)
     assert original["rows"][0]["prediction"] == edited["rows"][0]["prediction"]
     assert original["rows"][1]["models"]["team"] != edited["rows"][1]["models"]["team"]
-    other = dict(data["rows"][0], key="other")
+    other = dict(data["rows"][0], key="other", home="X", away="Y")
     change["rows"].append(other)
     same_day = teams(change, AT)
     assert same_day["rows"][0]["models"] == same_day["rows"][1]["models"]
@@ -69,6 +69,18 @@ def test_rolling_admission_order_and_no_same_day_or_own_price_effect():
     without_feedback = teams(change, AT)
     assert [r["models"] for r in original["rows"]] == [r["models"] for r in without_feedback["rows"]]
     assert not without_feedback["overall"]["scored"]
+
+
+def test_different_keys_must_not_double_the_same_known_fixture():
+    data = team_example()
+    other = dict(data["rows"][0], key="second-key", kickoff="2024-03-01T11:00:00Z")
+    data["rows"].append(other)
+    with pytest.raises(ValueError, match="duplicate fixture"):
+        teams(data, AT)
+    # Unknown IDs cannot identify a fixture. Keep their usable context.
+    other.update(home=None, away=None)
+    data["rows"].append(dict(other, key="third-key"))
+    assert teams(data, AT)["overall"]["n"] == 8
 
 
 def test_display_labels_are_never_merged_with_team_and_league_ids():

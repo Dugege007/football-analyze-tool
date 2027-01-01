@@ -245,9 +245,16 @@ export function checkRolling(doc: Rolling): Rolling {
   checkStats(doc)
   let day = ''
   const seen = new Set<string>()
+  const fixtures = new Set<string>()
   for (const row of doc.rows) {
     validateRow(row, p, at, !!doc.history_policy)
     checkBasis(row, p.reference, doc.stat_policy)
+    const teams = row.history ?? row.statistics
+    if (teams?.home && teams.away) {
+      const fixture = JSON.stringify([String(instant(row.kickoff)), row.league, teams.home, teams.away])
+      check(!fixtures.has(fixture))
+      fixtures.add(fixture)
+    }
     check(row.day >= day && !seen.has(row.key))
     day = row.day
     seen.add(row.key)

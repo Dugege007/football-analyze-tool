@@ -78,6 +78,7 @@ python api/scripts/forecast_rolling.py teams --input data/team-example.json --at
 在示例上改写，保留 `forecast-teams/1`。与面板相同的 `policy`、业务日、判断与反馈字段沿用上节。先验键必须包含 `context` 和 `team`。这两个候选由命令生成，不能在 `rows[].models` 中覆盖。另有当时已经算好的候选才能填写 `models`。不要把当场或未来报价放进声称无价的外部模型。
 
 - `home` 和 `away` 为稳定的不同球队编号，允许一侧或两侧为 `null`。未知身份没有共享球队记录。分组和模型的名称请避开 `constructor`、`prototype` 和 `__proto__`，以便工作台读取。
+- 多批报价请先合并。同一赛事、同一开球时刻且主客编号完全相同的比赛只能保留一个键，避免在球队实力和组合学习中重复记账。缺少任一方编号时无法自动判重，请先用来源的比赛编号核对。
 - 每场可附 `price`。其中 `p` 为已经去水的主平客三个概率，`received` 是取得这些资料的最晚实收时刻，`strength` 是来源可信权重，取值 0 至 1。无证据省略。迟到或权重为 0 的资料分别注明 `late` 或 `disabled`，未收或超过查看时刻为 `absent`，可供以后学习的是 `accepted`。该字段不会产生当场的实价候选。
 - `history.prior` 为主平客正概率。`memory_days`、`rating_days` 和 `variance_days` 分别是比赛份量、球队实力和方差回归初值的半衰天数。`variance` 是球队初始方差，`noise` 是观测噪声方差。`global_shrink`、`league_shrink` 是总体、赛事的收缩量，`clip` 是对数偏差上限。参数均显式给正数，先在模拟中核对影响。
 - 记主客两队的方差为 `Vh`、`Va`，可信度为 `w`。主队增益为 `w×Vh / (w×(Vh+Va)+noise)`，客队分子使用 `Va`。用截断后的强弱差乘各自增益，主加客减。双方方差分别乘一减本队增益。按首次可用日更新，同日按场次键排序，之后没有赛程的空日也会衰减。小样本、缺身份和赛程选择可能带来偏差。

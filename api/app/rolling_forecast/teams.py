@@ -166,6 +166,9 @@ def teams(data, at):
     inputs = [entry for r in data["rows"] if (entry := _input(r, limit))]
     inputs.sort(key=lambda x: (x[0]["day"], x[0]["key"]))
     require(inputs and len({x[0]["key"] for x in inputs}) == len(inputs), "empty or duplicate visible key")
+    fixtures = [(timestamp(r["kickoff"]), r["league"], ids["home"], ids["away"])
+                for r, ids, _, _ in inputs if ids["home"] and ids["away"]]
+    require(len(set(fixtures)) == len(fixtures), "duplicate fixture under different keys")
     # Only pre-cutoff quotes survive _input. After the kickoff date ends, all
     # accepted quotes from that date are learned in stable fixture-key order.
     pending = sorted((v["release"], v["key"], v) for _, _, _, v in inputs if v)

@@ -116,7 +116,8 @@ function Match({r, doc}: {r: RollingRow, doc: Rolling}) {
       <div className="roll-scroll" tabIndex={0} role="region" aria-label="本场候选概率">
         <table className="roll-share"><thead><tr><th>候选</th><th>主胜</th><th>平局</th><th>客胜</th><th>份额</th><th>本赛事 / 总体</th></tr></thead>
           <tbody>{Object.keys(doc.policy.priors).map(k => {
-            const p = r.models[k], n = r.prediction.support[k]
+            const p = Object.hasOwn(r.models, k) ? r.models[k] : undefined
+            const n = Object.hasOwn(r.prediction.support, k) ? r.prediction.support[k] : undefined
             return <tr key={k}><th scope="row">{name(k, doc)}{k === ref && ' · 参照'}</th>
               {p ? <>{p.map((x, i) => <td data-label={targets[i]} key={i}>{pct(x)}</td>)}
                 <td data-label="份额"><b>{pct(prediction.shares[k])}</b></td>
