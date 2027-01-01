@@ -20,12 +20,17 @@ def example():
         batch = dict(price, fixture=fields["fixture"], odds=odds, line=1 if i % 2 else -2)
         if i in (0, 4, 5, 9):
             batch = None
-        if i in (5, 9):
+        if i == 5:
             quotes.append(dict(fields, **price, family="local", market="integer",
-                               line=-2 if i == 9 else -1, odds=[3.25, 4.8, 2.]))
+                               line=-1, odds=[3.25, 4.8, 2.]))
+        if i == 9:
+            quotes.append(dict(fields, **price, family="bet365", market="three",
+                               odds=[2.1, None, 3.65]))
         kind = "single" if i in (1, 2, 6) else "review" if i == 4 else "verified"
         result = dict(fields, source="fictional-result", digest="f"*64, kind=kind,
                       goals=[i % 3, (i+1) % 2], received=d+"T21:00+08:00")
+        if kind == "review":
+            result["received"] = None
         if kind == "verified":
             result["cleared"] = d+"T23:30+08:00"
         if i == 2:

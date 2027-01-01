@@ -2,21 +2,22 @@
 from __future__ import annotations
 
 import math
+import re
 from collections import defaultdict
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 
-from app.forecast_lab.schema import fields, proof, require, timestamp
+from app.forecast_lab.schema import fields, identity, proof, require, timestamp
 
-from .evidence import IDS, PROOF, Fixture
+from .evidence import IDS, Fixture
 
 
 @dataclass(frozen=True)
 class Result:
     kind: str
-    seen: datetime
-    released: datetime
-    ready: datetime
+    seen: datetime | None
+    released: datetime | None
+    ready: datetime | None
     source: str
     digest: str
     goals: tuple[int, int] | None
@@ -28,21 +29,30 @@ class Result:
 
     def receipt(self):
         return dict(kind=self.kind, source=self.source, digest=self.digest,
-                    received=self.seen.isoformat(), released=self.released.isoformat(),
+                    received=self.seen.isoformat() if self.seen else None,
+                    released=self.released.isoformat() if self.released else None,
                     ready=None if self.kind == "review" else self.ready.isoformat(),
                     goals=list(self.goals) if self.goals else None)
 
 
 def version(game: Fixture, record):
-    fields(record, (*IDS, *PROOF, "kind"), ("goals", "cleared"))
+    fields(record, (*IDS, "source", "digest", "kind"), ("goals", "cleared", "received"))
     require(game.same(record), "result identity mismatch")
-    kind, seen = record["kind"], proof(record)
+    kind = record["kind"]
+    if kind == "review" and record.get("received") is None:
+        identity(record["source"])
+        require(isinstance(record["digest"], str) and re.fullmatch("[a-f0-9]{64}", record["digest"]),
+                "expected original SHA-256")
+        seen = None
+    else:
+        require("received" in record, "missing result clock")
+        seen = proof(record)
     require(kind in ("single", "verified", "review", "withdrawn"), "unknown result type")
     goals = record.get("goals")
     if kind == "withdrawn":
         require(goals is None, "withdrawal has no score")
     else:
-        require(seen > game.kickoff, "premature result")
+        require(seen is None or seen > game.kickoff, "premature result")
         require(isinstance(goals, list) and len(goals) == 2
                 and all(type(x) is int and 0 <= x <= 99 for x in goals), "invalid goals")
     released = seen
@@ -52,14 +62,15 @@ def version(game: Fixture, record):
         require(released >= seen, "clearance before receipt")
     else:
         require("cleared" not in record, "unexpected clearance")
-    ready = max(game.kickoff + timedelta(hours=4), released)
+    ready = max(game.kickoff + timedelta(hours=4), released) if released else None
     return Result(kind, seen, released, ready, record["source"], record["digest"],
                   tuple(goals) if goals else None)
 
 
 def versions(game):
     unique = {version(game, item) for item in game.results}
-    return sorted(unique, key=lambda v: (v.released, v.seen, v.kind, v.source, v.digest, v.goals or ()))
+    return sorted(unique, key=lambda v: (v.released is not None, v.released, v.seen, v.kind,
+                                         v.source, v.digest, v.goals or ()))
 
 
 def visible(items, at=None):
@@ -69,7 +80,7 @@ def visible(items, at=None):
     pool = official or available or ([v for v in items if v.kind == "review"] if at is None else [])
     if not pool:
         return None, "pending"
-    latest = max(v.released for v in pool)
+    latest = max((v.released for v in pool if v.released is not None), default=None)
     chosen = [v for v in pool if v.released == latest]
     if len({(v.kind, v.goals) for v in chosen}) != 1:
         return None, "conflict"

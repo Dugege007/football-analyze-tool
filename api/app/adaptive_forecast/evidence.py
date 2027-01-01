@@ -62,8 +62,7 @@ class Fixture:
 
 
 def schedule(row):
-    fields(row, (*IDS, "day", "group", "quote", "result"),
-           ("league", "home_name", "away_name"))
+    fields(row, (*IDS, "day", "group"), ("quote", "result", "league", "home_name", "away_name"))
     start = midnight(row["day"])
     ko = timestamp(row["kickoff"])
     require(start < ko < start + timedelta(days=2), "kickoff outside business day")
@@ -118,8 +117,12 @@ def locate(item, fixtures, index):
 
 
 def add_quote(game, item, confidence, grace):
-    seen = proof(item)
-    published = timestamp(item["published"]) if "published" in item else seen
+    try:
+        seen = proof(item)
+        published = timestamp(item["published"]) if item.get("published") is not None else seen
+    except (ValueError, KeyError, OverflowError):
+        game.notes.append("proof_unavailable")
+        return
     family = identity(item["family"])
     market = item["market"]
     require(market in ("three", "integer", "asian"), "unknown market")
@@ -156,23 +159,23 @@ def add_quote(game, item, confidence, grace):
             game.notes.append("invalid_odds")
             return
     game.quotes.append(Quote(market, family, item["source"], item["digest"], seen,
-                             published, "published" in item, confidence, late, line, p,
+                             published, item.get("published") is not None, confidence, late, line, p,
                              tuple(odds) if odds else None))
 
 
 def base_quote(game, item, grace):
     if item is None:
         return
-    fields(item, ("fixture", "odds", "line", *PROOF))
+    fields(item, ("fixture",), ("odds", "line", *PROOF))
     if item["fixture"] != game.fixture:
         game.notes.append("identity")
         return
-    odds = item["odds"]
+    odds = item.get("odds") if item.get("odds") is not None else {}
     require(isinstance(odds, dict) and odds.keys() <= set(BOOKS), "unknown base source")
-    evidence = {key: item[key] for key in PROOF}
+    evidence = {key: item.get(key) for key in PROOF}
     for name, values in odds.items():
         add_quote(game, dict(evidence, market="three", family=name, odds=values), 1., grace)
-    if item["line"] is not None:
+    if item.get("line") is not None:
         add_quote(game, dict(evidence, market="asian", family="target", line=item["line"]), 1., grace)
 
 
@@ -213,9 +216,14 @@ def lab_prices(data, lab):
         if not q:
             skipped.append(dict(key=key, reason="missing_batch"))
             continue
+        try:
+            seen = proof(q)
+        except (KeyError, ValueError, OverflowError):
+            skipped.append(dict(key=key, reason="proof_unavailable"))
+            continue
         if (item["mode"] != data["mode"] or item["day"] != game.day or not game.same(item)
                 or type(item["revision"]) is not int or item["revision"] != 0
-                or timestamp(item["cut"]) != game.cutoff or proof(q) >= game.cutoff
+                or timestamp(item["cut"]) != game.cutoff or seen >= game.cutoff
                 or any(q[k] != item[k] or type(q[k]) is not type(item[k])
                        for k in ("fixture", "home", "away", "revision"))):
             skipped.append(dict(key=key, reason="lab_mismatch"))
@@ -241,8 +249,8 @@ def assemble(rows, supplements=(), grace=0):
         fixtures[game.key] = game
         fixture_ids.add(game.fixture)
         index[game.league, game.kickoff].append(game)
-        base_quote(game, row["quote"], grace)
-        result = row["result"]
+        base_quote(game, row.get("quote"), grace)
+        result = row.get("result")
         if result is not None:
             require(game.same(result), "base result identity mismatch")
             game.results.append(result)
@@ -255,15 +263,19 @@ def assemble(rows, supplements=(), grace=0):
             for item in source[group]:
                 if group == "quotes":
                     keys = IDS if "key" in item or "fixture" in item else ("home", "away", "league", "kickoff")
-                    fields(item, (*keys, *PROOF, "family", "market"), ("published", "odds", "line"))
+                    fields(item, (*keys, "family", "market"), (*PROOF, "published", "odds", "line"))
                     game, reason, confidence = locate(item, fixtures, index)
                 else:
                     game = fixtures.get(item["key"])
                     reason = None if game and game.same(item) else "result_identity"
                 if reason:
-                    proof(item)
-                    rejected.append(dict(group=group, source=item["source"],
-                                         reason=reason, digest=item["digest"]))
+                    try:
+                        proof(item)
+                    except (ValueError, KeyError, OverflowError):
+                        rejected.append(dict(group=group, source=None, reason=reason, digest=None))
+                    else:
+                        rejected.append(dict(group=group, source=item["source"],
+                                             reason=reason, digest=item["digest"]))
                 elif group == "quotes":
                     add_quote(game, item, confidence, grace)
                 else:
@@ -271,4 +283,4 @@ def assemble(rows, supplements=(), grace=0):
     games = sorted(fixtures.values(), key=lambda g: (g.day, g.key))
     for game in games:
         consolidate(game)
-    return games, sorted(rejected, key=lambda r: (r["group"], r["source"], r["reason"], r["digest"]))
+    return games, sorted(rejected, key=lambda r: (r["group"], r["source"] or "", r["reason"], r["digest"] or ""))

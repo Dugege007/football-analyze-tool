@@ -192,3 +192,37 @@ def test_lab_quote_projection_preserves_identity_and_cannot_read_scores(monkeypa
         batch[field] = value
         assert not lab_prices(data, lab)[0]["quotes"]
         batch[field] = original
+
+
+def test_unclocked_batch_is_quarantined_not_a_rejection_of_its_game():
+    data = example()
+    row = data["rows"][1]
+    del row["quote"]["received"]
+    data["rows"][0].pop("quote")
+    data["rows"][-1].pop("result")
+    q = deepcopy(data["supplements"][0]["quotes"][0])
+    del q["received"]
+    data["supplements"][0]["quotes"].extend([q, dict(q, fixture="absent")])
+    doc = study(data)
+    assert doc["rejected"][0]["digest"] is None
+    assert doc["rows"][1]["evidence"]["notes"] == ["proof_unavailable"]
+    assert not doc["rows"][1]["evidence"]["sources"] and doc["rows"][1]["loss"]
+    assert doc["rows"][5]["route"] == "estimate" and "proof_unavailable" in doc["rows"][5]["evidence"]["notes"]
+    assert len(doc["rows"]) == len(data["rows"])
+
+
+def test_unclocked_review_can_grade_but_cannot_train():
+    data = example()
+    r = data["rows"][1]
+    item = r.pop("result")
+    expected = study(data)
+    r["result"] = dict(item, received=None, kind="review")
+    doc = study(data)
+    assert doc["days"] == expected["days"] and doc["rows"][2:] == expected["rows"][2:]
+    assert doc["rows"][1]["loss"] and doc["rows"][1]["result"]["versions"][0]["received"] is None
+    data["supplements"][0]["results"].append(dict(r["result"], goals=[9, 1]))
+    assert study(data)["rows"][1]["result"]["kind"] == "conflict"
+    del r["result"]["received"]
+    r["result"]["kind"] = "single"
+    with pytest.raises(ValueError, match="clock"):
+        study(data)
