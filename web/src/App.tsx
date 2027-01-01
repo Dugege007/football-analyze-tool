@@ -23,6 +23,7 @@ dayjs.locale('zh-cn')
 
 // 数据表页依赖 AG Grid，按需加载，避免拖慢其它页面
 const SheetPage = lazy(() => import('./pages/SheetPage'))
+const ForecastLab = lazy(() => import('./forecast/Lab'))
 
 const { Header, Content, Footer } = Layout
 const { Text } = Typography
@@ -33,6 +34,7 @@ function navKey(pathname: string): string {
   if (pathname.startsWith('/schemes')) return 'schemes'
   if (pathname.startsWith('/validate')) return 'validate'
   if (pathname.startsWith('/compare')) return 'compare'
+  if (pathname === '/forecast-lab') return 'forecast-lab'
   if (pathname.startsWith('/sheet')) return 'sheet'
   if (pathname.startsWith('/matches')) return 'matches'
   return 'matches'
@@ -41,6 +43,7 @@ function navKey(pathname: string): string {
 function AppShell() {
   const location = useLocation()
   const selected = navKey(location.pathname)
+  const labMatch = new URLSearchParams(location.search).get('match') || undefined
   // 数据表锁在一屏里：页脚回到文档流，表格用内容区剩余高度，不再猜顶栏和筛选行有多高。
   const sheetFill = location.pathname.startsWith('/sheet')
 
@@ -76,6 +79,7 @@ function AppShell() {
             { key: 'schemes', label: <Link to="/schemes">方案</Link> },
             { key: 'validate', label: <Link to="/validate">验证</Link> },
             { key: 'compare', label: <Link to="/compare">对比</Link> },
+            { key: 'forecast-lab', label: <Link to="/forecast-lab">预测工作台</Link> },
             { key: 'settings', label: <Link to="/settings">设置</Link> },
           ]}
         />
@@ -83,9 +87,9 @@ function AppShell() {
       <Content
         style={{
           // 数据表底边只留 8px，页脚紧接在内容区下面。其他页仍留出固定页脚的占位。
-          padding: sheetFill ? '24px 24px 8px' : '24px 24px var(--site-footer-offset)',
+          padding: selected === 'forecast-lab' ? '20px clamp(10px, 2.2vw, 26px) var(--site-footer-offset)' : sheetFill ? '24px 24px 8px' : '24px 24px var(--site-footer-offset)',
           // 赛程页展开五个预测方向列后需要更宽的版面，其他页面保持 1100 像素。
-          maxWidth: location.pathname.startsWith('/sheet') ? 'none' : location.pathname === '/' ? 1560 : 1100,
+          maxWidth: selected === 'forecast-lab' ? 1260 : location.pathname.startsWith('/sheet') ? 'none' : location.pathname === '/' ? 1560 : 1100,
           width: '100%',
           margin: '0 auto',
           ...(sheetFill
@@ -110,6 +114,11 @@ function AppShell() {
               </Suspense>
             }
           />
+          <Route path="/forecast-lab" element={
+            <Suspense fallback={<Spin style={{ display: 'block', margin: 80 }} />}>
+              <ForecastLab key={labMatch} wanted={labMatch} />
+            </Suspense>
+          } />
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="*" element={<Navigate to="/" replace />} />
         </Routes>

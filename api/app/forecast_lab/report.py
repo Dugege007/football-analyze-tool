@@ -32,6 +32,8 @@ def report(lab, as_of=None):
             label = item["result"] if item else {"status": "pending"}
             row["status"] = label["status"]
             row["available"] = item["available"] if item else None
+            if item:
+                row["feedback"] = {k: label[k] for k in ("source", "digest", "received", "cleared")}
             row["scores"] = {}
             if row["status"] == "confirmed":
                 row["goals"] = label["goals"]

@@ -32,8 +32,10 @@ def test_flow_and_revision(tmp_path):
         assert lab.update([label]) == 0
         earlier = report(lab, midnight("2024-01-02"))["rows"][0]
         assert earlier["status"] == "pending" and not lab.history("2024-01-02")
+        assert "feedback" not in earlier
         assert len(lab.history("2024-01-03")) == 1
         old = report(lab)["rows"][0]
+        assert old["feedback"]["digest"] == label["digest"]
         change = dict(label, cleared="2024-01-04T02:00+08:00", goals=[0, 1], digest=digest("correct"))
         lab.update([change])
         assert report(lab)["rows"][0]["scores"]["market"]["state"] == -2

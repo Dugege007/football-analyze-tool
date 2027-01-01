@@ -7,9 +7,10 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
+    "forecast:html": "node --experimental-strip-types scripts/forecast-html.mjs",
     "preview": "vite preview",
     "check:licenses": "node scripts/check-licenses.mjs",
-    "test": "node scripts/test-pick-format.mjs && node scripts/test-reason-hover.mjs && node scripts/test-avg-hover.mjs && node scripts/test-popularity-diff.mjs && node scripts/test-book-result.mjs && node scripts/test-xg-columns.mjs && node scripts/test-fund-columns.mjs && node scripts/test-match-dates.mjs && node scripts/test-sheet-range.mjs && node scripts/test-league-pending.mjs && node scripts/test-match-labels.mjs && node scripts/test-alias-tip.mjs && node scripts/test-sheet-names.mjs && node --experimental-strip-types scripts/test-schedule-status.ts && node scripts/test-red-card-badge.mjs && node scripts/test-sheet-loading.mjs && node scripts/test-validation-history.mjs"
+    "test": "node scripts/test-pick-format.mjs && node scripts/test-reason-hover.mjs && node scripts/test-avg-hover.mjs && node scripts/test-popularity-diff.mjs && node scripts/test-book-result.mjs && node scripts/test-xg-columns.mjs && node scripts/test-fund-columns.mjs && node scripts/test-match-dates.mjs && node scripts/test-sheet-range.mjs && node scripts/test-league-pending.mjs && node scripts/test-match-labels.mjs && node scripts/test-alias-tip.mjs && node scripts/test-sheet-names.mjs && node --experimental-strip-types scripts/test-schedule-status.ts && node scripts/test-red-card-badge.mjs && node scripts/test-sheet-loading.mjs && node scripts/test-validation-history.mjs && node --experimental-strip-types scripts/test-forecast-lab.mjs"
   },
   "dependencies": {
     "@ag-grid-community/locale": "^36.2.0",

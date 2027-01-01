@@ -22,6 +22,8 @@
 
 **复核预测**　在方案页或对比页点击验证编号，可[打开已有记录并逐场对账](docs/schema/validation-history.md)。用[时点核对命令](docs/schema/prediction-evidence.md)区分前向证据和回放，再按[月度对照示例](docs/schema/monthly-validation.md)复核两条冻结规则。导入预测与生成影子默认只追加，重导前先用 `--dry-run` 核对范围。
 
+**预测工作台**　导航或比赛详情可[打开本机报告](docs/schema/forecast-lab.md)。先查看内置两日合成样例，再用命令行导出模板、逐日封存、补充赛果和比较模型。可制作独立 HTML 离线复查。工作台不上传文件，不写入业务库，也不改变已有方案。
+
 > 本项目仅用于数据分析与研究，不构成任何投注建议。
 
 ## 目录说明

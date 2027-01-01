@@ -195,9 +195,12 @@ export default function MatchDetailPage() {
             { title: match.jc?.id ?? labels.home.text ?? match.teams.home },
           ]}
         />
-        <Tag color={source === 'api' ? 'success' : 'warning'}>
-          {labelDataSource(source)}
-        </Tag>
+        <Space wrap>
+          <Link to={'/forecast-lab?match=' + encodeURIComponent(matchId)}>在预测工作台复查</Link>
+          <Tag color={source === 'api' ? 'success' : 'warning'}>
+            {labelDataSource(source)}
+          </Tag>
+        </Space>
       </div>
 
       <div>
