@@ -3,12 +3,15 @@ from datetime import datetime
 
 from . import VERSION
 from .engine import target
+from .evaluation import evaluate
 from .probability import score
-from .schema import BJ, timestamp
+from .schema import BJ, require, timestamp
 
 
 def report(lab, as_of=None):
     as_of = as_of or datetime.now(BJ)
+    require(as_of.utcoffset() is not None, "timezone required")
+    as_of = as_of.astimezone(BJ)
     rows = []
     days = []
     for event, checksum in lab.seals.values():
@@ -36,4 +39,5 @@ def report(lab, as_of=None):
                     if "p" in model:
                         row["scores"][name] = score(model, target(row), label["goals"], event["pressure"])
             rows.append(row)
-    return dict(schema=VERSION, mode=lab.mode, as_of=as_of.isoformat(), days=days, rows=rows)
+    return dict(schema=VERSION, mode=lab.mode, as_of=as_of.isoformat(), days=days, rows=rows,
+                evaluation=evaluate(days, rows, as_of))

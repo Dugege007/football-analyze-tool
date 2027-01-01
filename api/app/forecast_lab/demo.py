@@ -38,6 +38,7 @@ def examples():
 # These choices exercise short cold starts in fictional data only.
 SEASON = {"pressure": .01, "learning": {"minimum": 8, "ridge": 3., "tail_prior": 12.},
           "context": {"window": 3, "rating_step": .25},
+          "ensemble": {"members": ["market", "calibrated", "margin", "six"], "coverage": .8},
           "n5": {"window_days": 120, "half_life_days": 90, "min_team_n": 4, "min_league_n": 48,
                  "min_team_wn": 1, "min_league_wn": 6, "edge_delta": .04}}
 
