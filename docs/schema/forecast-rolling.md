@@ -15,3 +15,17 @@
 ## 验收与回退
 
 使用虚构样本和两批真实格式的回执核验。重复输入、调整顺序、未来改价和赛果扰动不得改变既有历史判断。检查候选暂缺、错开球、同队、未知时区、异常赔率、未决和无历史的场次。只写新文件，不把资料放入前端目录。原单批入口、预测指纹和任何真实台账不变。停止使用新命令即可回退。
+
+## 多批报价的用法
+
+在项目根目录使用已有 API 依赖的 Python。每份 `--receipt` 是[带时钟与摘要的本机赛程回执](forecast-adaptive.md)，含 `time`、`done`、`sha256`、Base64 `body` 及可选 HTTP `server` 时间，支持 gzip。自行保管原始文件，禁止用下载日期替代真实收件时刻。以下文件和时间是示例。
+
+```powershell
+python api/scripts/forecast_rolling.py snapshots --receipt data/early.json.gz --receipt data/later.json.gz --at 2024-03-01T19:00:00+08:00 --out data/audit.json
+python api/scripts/forecast_rolling.py snapshots --receipt data/early.json.gz --receipt data/later.json.gz --at 2024-03-01T19:00:00+08:00 --project --out data/rolling-input.json
+python api/scripts/forecast_adaptive.py --input data/rolling-input.json --policy data/adaptive-policy.json --out data/rolling-report.json
+```
+
+- `--at` 为包含该时刻的查阅上限。收到时间仍须严格早于业务日 22 时和开球前一小时的较早者。多份输入必须有各自时钟。仅早于上限的旧版本才能参与选择，实际预测在截止后才生成的仍算事后回放。没有服务端时钟时以本机完成时刻为准。
+- `forecast-receipts/1` 保留每批摘要与时钟、可见版本、入选报价、备注和截止后省略项。`--project` 只导出可复用的 `adaptive-input/1`，之后需显式传入参数。原工作台打开的是最后一步的报告。每次指定未占用的输出文件名。
+- 同一键的场次、开球或主客变化，或同一场次出现不同键时，出现冲突的在窗记录隔离。首次已错过截止不得靠后续改期重新入选。明确停售或隐藏的比赛在恢复前不投影，恢复后只用恢复起可见的报价。每种玩法保留最新有效发布版本，同一发布时间有相互矛盾的数值则隔离该玩法，重复转载保留最早实收。缺行不推断停售。
