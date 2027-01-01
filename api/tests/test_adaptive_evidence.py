@@ -13,6 +13,7 @@ from app.adaptive_forecast.evidence import assemble
 from app.adaptive_forecast.pricing import Ratings, ordinary, quality
 from app.adaptive_forecast.sporttery import import_schedule
 from app.forecast_lab.probability import power
+from app.forecast_lab.schema import midnight
 
 POLICY = dict(fresh_hours=6, shrink=5)
 
@@ -56,7 +57,7 @@ def test_partial_batch_line_is_independent():
     g, _ = assemble([event(quote=quote)])
     p = quality(g[0], Ratings(), POLICY)
     assert p["market"] == pytest.approx(power((2, 3, 4)))
-    assert p["line"] == 0 and p["notes"] == ["invalid_odds"]
+    assert p["line"] == 0 and p["notes"] == ["partial_odds"]
     assert p["sources"][0]["published"] is None
 
 
@@ -208,3 +209,31 @@ def test_malformed_or_hidden_market_does_not_drop_a_sibling(tmp_path):
     path.write_text(json.dumps(doc))
     with pytest.raises(ValueError, match="day mismatch"):
         import_schedule(path, "2024-03-01T17:00+08:00")
+
+
+@pytest.mark.parametrize("j", [0, 1, 2])
+def test_reconstruct_missing_price_from_prior_complete_same_family(j):
+    full = price()
+    partial = deepcopy(full)
+    partial["odds"][j] = None
+    ratings = Ratings()
+    game = load(full)[0][0]
+    ratings.observe_prices(game, midnight("2024-03-01"), 10)
+    assert not ratings.prices["one"]
+    ratings.observe_prices(game, midnight("2024-03-02"), 10)
+    r = read(partial, ratings=ratings)
+    assert r["estimated"] and not r["market"] and r["weighted"] == pytest.approx(power(tuple(full["odds"])))
+    src = r["sources"][0]
+    assert src["missing"] == j and src["odds"][j] is None and src["price_history"] > 0
+    assert read(full, partial)["market"] == pytest.approx(power(tuple(full["odds"])))
+    assert read(partial, price(market="integer", line=-1, odds=[3.25, 4.8, 2.]))["sources"][0]["market"] == "integer"
+
+
+def test_one_absent_column_is_distinct_from_invalid_data():
+    assert read(price(odds=[1.1, 1.1, None]))["weighted"] is None
+    assert "no_remaining_mass" in read(price(odds=[1.1, 1.1, None]))["notes"]
+    for a in ([1., 3., 4.], [None, None, 4.], [2., 3., False], [2., "3", None]):
+        assert read(price(odds=a))["notes"] == ["invalid_odds"]
+    p = read(price(odds=[2., 4., None]))
+    assert p["weighted"] == [.5, .25, .25]
+    assert p["sources"][0]["price_history"] == 0

@@ -33,6 +33,7 @@ def main():
     parser.add_argument("--received", help="actual receipt time for raw schedule JSON")
     parser.add_argument("--supplement", type=Path, action="append", default=[], help="adaptive-sources/1 file")
     parser.add_argument("--policy", type=Path, help="explicit settings for historical research")
+    parser.add_argument("--display", type=Path, help="retrospective names for display only")
     parser.add_argument("--grace-minutes", type=int, default=0, help="late sensitivity only (0..10)")
     parser.add_argument("--out", type=Path, required=True, help="new local JSON file")
     args = parser.parse_args()
@@ -42,7 +43,7 @@ def main():
             "keep reports outside web")
     require(not args.received or args.sporttery, "received is only for a raw schedule")
     if args.example or args.example_policy:
-        require(not (args.policy or args.supplement or args.grace_minutes), "template options conflict")
+        require(not (args.policy or args.supplement or args.grace_minutes or args.display), "template options conflict")
         report = example()["params"] if args.example_policy else example()
         summary = dict(template=True)
     else:
@@ -58,7 +59,7 @@ def main():
                 "explicit --policy required for legacy history and saved schedules")
         supplements.extend(read(p) for p in args.supplement)
         report = study(data, read(args.policy) if args.policy else None, supplements,
-                       args.grace_minutes, omissions)
+                       args.grace_minutes, omissions, read(args.display) if args.display else None)
         overall = report["evaluation"]["overall"]
         summary = dict(rows=overall["n"], routes=overall["routes"], scored=overall["scored"],
                        late=overall["late"], rejected=len(report["rejected"]),

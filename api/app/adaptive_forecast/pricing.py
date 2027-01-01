@@ -47,6 +47,29 @@ class Ratings:
     def __init__(self):
         self.loss = defaultdict(float)
         self.mass = defaultdict(float)
+        self.exponents = defaultdict(float)
+        self.prices = defaultdict(float)
+
+    def observe_prices(self, game, at, half_life):
+        # No labels required. Only complete, earlier, actually received observations.
+        for q in game.quotes:
+            if q.market == "three" and q.received < at:
+                age = (at - q.received).total_seconds() / 86400
+                weight = 2. ** (-age / half_life) * q.match * (.5 if q.late else 1.)
+                # The largest decimal price is best conditioned for log-division.
+                j = q.odds.index(max(q.odds))
+                k = -math.log(q.p[j]) / math.log(q.odds[j])
+                self.prices[q.family] += weight
+                self.exponents[q.family] += weight * k
+
+    def complete(self, q):
+        history = self.prices[q.family]
+        k = self.exponents[q.family] / history if history > 1e-100 else 1.
+        values = [odd ** (-k) if odd is not None else 0. for odd in q.odds]
+        j = q.odds.index(None)
+        values[j] = 1. - math.fsum(values)
+        require(min(values) > 0, "no remaining mass")
+        return probabilities(values, 3), dict(missing=j, exponent=k, price_history=history)
 
     def update(self, evidence, target, weight):
         sources = evidence["sources"]
@@ -76,6 +99,16 @@ def quality(game, ratings, policy):
                 candidates.append((q, ordinary(q.line, q.p)))
             except (ValueError, ArithmeticError):
                 notes.add("inversion_failed")
+    imputed = {}
+    if not candidates:
+        for q in game.quotes:
+            if q.market != "partial":
+                continue
+            try:
+                p, imputed[q.family] = ratings.complete(q)
+                candidates.append((q, p))
+            except (ValueError, ArithmeticError):
+                notes.add("no_remaining_mass")
     result = dict(market=None, weighted=None, line=asian[0].line if asian else None,
                   target=[q.reference() for q in asian], quality=0., effective=0., sources=[],
                   notes=sorted(notes), estimated=bool(candidates and not actual))
@@ -90,13 +123,15 @@ def quality(game, ratings, policy):
         freshness = max(1e-6, 2. ** (-hours / policy["fresh_hours"]))
         agreement = max(1e-6, 1 - distance(p, center))
         depth = 1 / (1 + abs(q.line)) if q.market == "integer" else 1.
+        if q.market == "partial":
+            depth = .25 if imputed[q.family]["price_history"] else .125
         timeliness = .5 if q.late else 1.
         mass, trust = ratings.reliability(q.family, policy["shrink"]) if actual else (0., 1.)
         factor = freshness * agreement * depth * timeliness * trust * q.match
         factors.append(factor)
         result["sources"].append(dict(q.reference(), p=list(p), freshness=freshness,
                                       agreement=agreement, depth=depth, trust=trust,
-                                      history=mass, timeliness=timeliness))
+                                      history=mass, timeliness=timeliness, **imputed.get(q.family, {})))
     total = math.fsum(factors)
     for info, f in zip(result["sources"], factors, strict=True):
         info["weight"] = f / total

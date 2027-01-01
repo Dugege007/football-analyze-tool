@@ -29,12 +29,14 @@ class Quote:
     late: bool
     line: int | None = None
     p: tuple[float, ...] | None = None
+    odds: tuple[float | None, ...] | None = None
 
     def reference(self):
         return dict(source=self.source, digest=self.digest, family=self.family,
                     received=self.received.isoformat(),
                     published=self.published.isoformat() if self.publication_known else None,
-                    market=self.market, match=self.match, late=self.late, line=self.line)
+                    market=self.market, match=self.match, late=self.late, line=self.line,
+                    odds=list(self.odds) if self.odds else None)
 
 
 @dataclass
@@ -137,19 +139,25 @@ def add_quote(game, item, confidence, grace):
         return
     if market == "asian":
         require("odds" not in item, "unexpected Asian odds")
-        p = None
+        p, odds = None, None
     else:
         odds = item.get("odds")
-        if not valid_odds(odds):
-            game.notes.append("invalid_odds")
-            return
-        try:
-            p = power(tuple(odds))
-        except (ArithmeticError, ValueError):
+        if (market == "three" and isinstance(odds, list) and odds.count(None) == 1
+                and valid_odds([2. if v is None else v for v in odds])):
+            market, p = "partial", None
+            game.notes.append("partial_odds")
+        elif valid_odds(odds):
+            try:
+                p = power(tuple(odds))
+            except (ArithmeticError, ValueError):
+                game.notes.append("invalid_odds")
+                return
+        else:
             game.notes.append("invalid_odds")
             return
     game.quotes.append(Quote(market, family, item["source"], item["digest"], seen,
-                             published, "published" in item, confidence, late, line, p))
+                             published, "published" in item, confidence, late, line, p,
+                             tuple(odds) if odds else None))
 
 
 def base_quote(game, item, grace):
@@ -177,7 +185,7 @@ def consolidate(game):
         # Reprints of a quote with its original publication time do not refresh it.
         newest = max(q.published for q in versions)
         options = [q for q in versions if q.published == newest]
-        if len({(q.line, q.p) for q in options}) != 1:
+        if len({(q.line, q.odds) for q in options}) != 1:
             game.notes.append("quote_conflict")
             continue
         winner = min(options, key=lambda q: (-q.match, q.received, q.source, q.digest))

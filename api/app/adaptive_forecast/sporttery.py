@@ -76,13 +76,14 @@ def import_schedule(path, received=None):
                     continue
                 try:
                     updated = timestamp(raw["updateDate"] + "T" + raw["updateTime"] + "+08:00")
-                    odds = [float(raw[k]) for k in ("h", "d", "a")]
+                    odds = [float(raw[k]) if raw.get(k) not in (None, "") else None for k in ("h", "d", "a")]
                     line = {}
                     if market == "integer":
                         handicap = float(raw["goalLine"])
                         require(handicap.is_integer(), "non-integer handicap")
                         line["line"] = int(handicap)
-                    require(all(1 < v <= 10000 for v in odds), "invalid quote")
+                    require(odds.count(None) <= int(market == "three") and all(
+                        v is None or 1 < v <= 10000 for v in odds), "invalid quote")
                 except (KeyError, ValueError, TypeError, OverflowError):
                     omissions.append(dict(key=ids["key"], reason="invalid_" + name))
                     continue

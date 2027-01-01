@@ -143,7 +143,11 @@ class Daily:
         self.ratings = Ratings()
         self.histories = [History(policy, w) for w in policy["weights"]]
         self.verified = self.single = 0
-        for game, score, forecast, decay in past(records, midnight(day), policy["half_life"]):
+        cutoff = midnight(day)
+        for game, _, _ in records:
+            if game.day < day:
+                self.ratings.observe_prices(game, cutoff, policy["half_life"])
+        for game, score, forecast, decay in past(records, cutoff, policy["half_life"]):
             if score.kind == "verified":
                 self.verified += 1
                 self.ratings.update(forecast["evidence"], score.target, decay)

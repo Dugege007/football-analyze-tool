@@ -132,3 +132,34 @@ def test_mismatched_results_go_to_quarantine():
     assert doc["rows"][2]["result"]["kind"] == "single"
     with pytest.raises(ValueError, match="offline"):
         study(dict(data, mode="live"))
+
+
+def test_retrospective_names_are_display_only():
+    data = example()
+    game = data["rows"][0]
+    labels = dict(key=game["key"], fixture=game["fixture"], kickoff=game["kickoff"],
+                  home="North", away="South", league="Cup")
+    a, b = study(data), study(data, display=[labels])
+    assert a["manifest"]["schedule"] == b["manifest"]["schedule"]
+    assert a["evaluation"] == b["evaluation"] and a["days"] == b["days"]
+    assert b["rows"][0].pop("display")["home"] == "North" and a["rows"] == b["rows"]
+    with pytest.raises(ValueError, match="display identity"):
+        study(data, display=[dict(labels, fixture="another")])
+    with pytest.raises(ValueError, match="display identity"):
+        study(data, display=[labels, labels])
+
+
+def test_partial_prices_learn_from_unsettled_prior_days_only():
+    data = example()
+    r = data["rows"]
+    a, b = r[1:3]
+    a["result"] = None
+    a["quote"]["odds"] = {"bet365": [2., 3.1, 4.]}
+    b["quote"]["odds"] = {"bet365": [2., 3.1, None]}
+    doc = study(data)
+    x, y = doc["rows"][1:3]
+    assert y["route"] == "estimate" and y["three"]["estimate"] == pytest.approx(x["three"]["market"])
+    assert y["evidence"]["sources"][0]["price_history"] < 1
+    for row in r[3:]:
+        row["quote"] = None
+    assert study(data)["rows"][2] == y

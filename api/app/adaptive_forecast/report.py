@@ -8,7 +8,7 @@ from itertools import groupby
 from pathlib import Path
 
 from app.forecast_lab.probability import state
-from app.forecast_lab.schema import digest, fields, require
+from app.forecast_lab.schema import digest, fields, identity, require, timestamp
 
 from .evidence import assemble
 from .feedback import versions, visible
@@ -112,7 +112,19 @@ def evaluate_report(rows, policy):
                 verified_grid=grid_evaluation(verified, policy["weights"]))
 
 
-def study(data, policy=None, supplements=(), grace=0, omissions=()):
+def attach_display(rows, display):
+    """Optional retrospective names never enter matching, training or evaluation."""
+    require(isinstance(display, list), "display list required")
+    lookup = {r["key"]: r for r in rows}
+    for item in display:
+        fields(item, ("key", "fixture", "kickoff", "home", "away", "league"))
+        r = lookup.get(item["key"])
+        require(r and "display" not in r and r["fixture"] == item["fixture"]
+                and timestamp(item["kickoff"]) == timestamp(r["kickoff"]), "display identity mismatch")
+        r["display"] = {k: identity(item[k]) for k in ("home", "away", "league")}
+
+
+def study(data, policy=None, supplements=(), grace=0, omissions=(), display=None):
     fields(data, ("mode", "rows"), ("schema", "params", "supplements"))
     mode = data["mode"]
     require(mode in ("demo", "history"), "offline mode required")
@@ -133,10 +145,13 @@ def study(data, policy=None, supplements=(), grace=0, omissions=()):
             prediction = daily.predict(game)
             records.append((game, versions(game), prediction))
     rows = [scored(*record) for record in records]
+    evaluation = evaluate_report(rows, policy)
+    if display is not None:
+        attach_display(rows, display)
     manifest = dict(schedule=digest(data["rows"]), supplements=[digest(x) for x in extras],
                     policy=digest(policy), grace=grace, mode=mode, program=program_id(),
-                    omissions=digest(omissions))
+                    omissions=digest(omissions), display=digest(display))
     return dict(schema="forecast-adaptive/1", mode=mode, eligible=False,
                 source=digest(manifest), manifest=manifest, policy=policy, grace=grace,
                 rejected=rejected, omissions=list(omissions), days=days, rows=rows,
-                evaluation=evaluate_report(rows, policy))
+                evaluation=evaluation)
