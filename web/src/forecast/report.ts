@@ -1,3 +1,5 @@
+import { checkAdaptive, type Adaptive } from './adaptive.ts'
+
 /** Only local JSON documents are accepted. No API client, network access or persistence. */
 export type Counts = Record<string, number>
 type Mode = 'demo' | 'history' | 'live'
@@ -146,13 +148,28 @@ function match(r: Match, names: Set<string>) {
   for (const k of Object.keys(r.scores)) check(r.goals && r.models[k]?.p)
 }
 
+export function parseLocal(json: string): Report | Adaptive {
+  const doc = parseFile(json)
+  return doc?.schema === 'forecast-adaptive/1' ? checkAdaptive(doc) : checkReport(doc)
+}
+
 export function parseReport(json: string): Report {
+  const doc = parseFile(json)
+  if (doc?.schema !== 'forecast-lab/1') throw new Error('请选择 forecast-lab/1 格式的报告')
+  return checkReport(doc)
+}
+
+function parseFile(json: string): Report | Adaptive {
   check(json.length <= MAX_SIZE)
   const doc = JSON.parse(json.replace(/^\uFEFF/, ''), (key, value) => {
     check(key !== '__proto__' && key !== 'constructor' && key !== 'prototype' &&
           (typeof value !== 'number' || num(value)))
     return value
-  }) as Report
+  }) as Report | Adaptive
+  return doc
+}
+
+function checkReport(doc: Report): Report {
   if (doc?.schema !== 'forecast-lab/1') throw new Error('请选择 forecast-lab/1 格式的报告')
   check(time(doc.as_of) && Array.isArray(doc.days) && Array.isArray(doc.rows))
   check(doc.mode === null ? !doc.days.length : ['demo', 'history', 'live'].includes(doc.mode))

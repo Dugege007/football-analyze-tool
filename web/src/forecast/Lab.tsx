@@ -1,6 +1,9 @@
 import { useMemo, useRef, useState } from 'react'
 import type { Report } from './report'
-import { MAX_SIZE, parseReport } from './report'
+import { MAX_SIZE, parseLocal } from './report'
+import type { Adaptive } from './adaptive'
+import AdaptiveLab from './AdaptiveLab'
+import adaptiveDemo from './adaptive-demo.json?raw'
 import { at, explain, shortKey, team } from './labels'
 import Overview from './Overview'
 import Fixture from './Fixture'
@@ -98,13 +101,13 @@ function Viewer({ doc, wanted }: { doc: Report, wanted?: string }) {
   </div>
 }
 
-type State = { doc?: Report, error?: string, loading?: boolean, file?: string, revision: number }
+type State = { doc?: Report | Adaptive, error?: string, loading?: boolean, file?: string, revision: number }
 
 function decode(json: string, file: string, revision: number): State {
   try {
-    return { doc: parseReport(json), file, revision }
+    return { doc: parseLocal(json), file, revision }
   } catch {
-    return { error: '无法读取报告。请使用 forecast-lab/1 格式的 JSON，核对版本、比赛和评分是否完整。', revision }
+    return { error: '无法读取报告。请使用 forecast-lab/1 或 forecast-adaptive/1 格式的 JSON，核对版本、比赛和评分是否完整。', revision }
   }
 }
 
@@ -148,7 +151,8 @@ export default function Lab({ initial, wanted }: {initial?: string, wanted?: str
     </header>
     {error && <p className="fl-alert" role="alert">{error}</p>}
     {loading && <p className="fl-empty" role="status">正在本机核对概率和评分…</p>}
-    {doc && <>
+    {doc?.schema === 'forecast-adaptive/1' && <AdaptiveLab key={state.revision} doc={doc} wanted={wanted}/>}
+    {doc?.schema === 'forecast-lab/1' && <>
       <p className="fl-context">{doc.mode === 'history'
         ? '使用已见历史资料，只用于复查。结果不能证明未来表现。'
         : doc.mode === 'live' ? '本机记录仍需独立核验来源和时点。'
@@ -159,7 +163,10 @@ export default function Lab({ initial, wanted }: {initial?: string, wanted?: str
       <h2>{wanted ? '按比赛键复查赛前判断' : '从一份赛前报告开始'}</h2>
       {wanted && <p>待查比赛　<code>{wanted}</code></p>}
       <p>打开本机导出的 JSON，查看每场截止时的概率、模型分歧与未出值原因。赛果可单独展开，跨月比较只使用共同场次。</p>
-      <button className="fl-button" onClick={() => setState(decode(demo, '两日样例', ++current.current))}>查看两日合成样例</button>
+      <div className="fl-actions">
+        <button className="fl-button" onClick={() => setState(decode(demo, '两日样例', ++current.current))}>查看两日合成样例</button>
+        <button className="fl-button" onClick={() => setState(decode(adaptiveDemo, '自适应样例', ++current.current))}>查看自适应预测样例</button>
+      </div>
       <details><summary>生成完整跨月演示</summary>
         <p>在安装了 API 依赖的项目根目录运行，选择新目录和未使用的文件名。生成后用本页打开 demo.json。</p>
         <code>python api/scripts/forecast_lab.py demo --season --store data/lab-season --out data/lab-season/demo.json</code>

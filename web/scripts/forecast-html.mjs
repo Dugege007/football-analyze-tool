@@ -4,7 +4,7 @@ import { readFile, realpath, stat, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { build } from 'vite'
-import { MAX_SIZE, parseReport } from '../src/forecast/report.ts'
+import { MAX_SIZE, parseLocal } from '../src/forecast/report.ts'
 
 const [input, output] = process.argv.slice(2)
 if (!input || !output || !/\.html$/i.test(output)) {
@@ -17,7 +17,7 @@ if (!(where === '..' || where.startsWith('..' + sep) || isAbsolute(where))) {
   throw new Error('请选择 web 目录之外的本机位置，避免把报告打包进站点')
 }
 if ((await stat(input)).size > MAX_SIZE) throw new Error('报告超过 64 MiB')
-const data = parseReport(await readFile(input, 'utf8'))
+const data = parseLocal(await readFile(input, 'utf8'))
 const payload = JSON.stringify(data).replaceAll('<', '\\u003c').replaceAll('>', '\\u003e').replaceAll('&', '\\u0026')
 const result = await build({
   root: web, configFile: false, publicDir: false, envDir: false, logLevel: 'error',
