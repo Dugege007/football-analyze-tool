@@ -7,7 +7,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.forecast_lab.schema import encode, require
+from app.forecast_lab.schema import encode, parse, require
+from app.rolling_forecast.panel import example, replay
 from app.rolling_forecast.snapshots import compare_receipts
 
 LIMIT = 64 * 1024 * 1024
@@ -21,17 +22,33 @@ def main():
     quotes.add_argument("--at", required=True, help="as-of time with UTC offset")
     quotes.add_argument("--project", action="store_true", help="write only the adaptive forecast input")
     quotes.add_argument("--out", type=Path, required=True)
+    panel = commands.add_parser("blend", help="compare walk-forward probability mixtures")
+    panel.add_argument("--input", type=Path, required=True)
+    panel.add_argument("--at", required=True, help="evaluation as-of time with UTC offset")
+    panel.add_argument("--out", type=Path, required=True)
+    template = commands.add_parser("example", help="write a fictional forecast panel")
+    template.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     out = args.out
     require(out.suffix.lower() == ".json" and not out.exists(), "choose a new local JSON path")
     require(not out.resolve().is_relative_to(Path(__file__).resolve().parents[2] / "web"),
             "keep reports outside web")
-    audit = compare_receipts(args.receipt, args.at)
-    data = audit["projection"] if args.project else audit
-    count = len(audit["projection"]["rows"])
-    require(count or not args.project, "no projectable rows; inspect the audit report")
+    if args.action == "snapshots":
+        audit = compare_receipts(args.receipt, args.at)
+        data = audit["projection"] if args.project else audit
+        count = len(audit["projection"]["rows"])
+        require(count or not args.project, "no projectable rows; inspect the audit report")
+    elif args.action == "example":
+        data = example()
+        count = len(data["rows"])
+    else:
+        with args.input.open("rb") as stream:
+            raw = stream.read(LIMIT + 1)
+        require(len(raw) <= LIMIT, "input exceeds 64 MiB")
+        data = replay(parse(raw.decode("utf-8-sig")), args.at)
+        count = len(data["rows"])
     content = (encode(data) + "\n").encode("utf-8")
-    require(len(content) <= LIMIT, "exceeds 64 MiB; split by business date")
+    require(len(content) <= LIMIT, "output exceeds 64 MiB; reduce the sample or candidate count")
     with out.open("xb") as stream:
         stream.write(content)
     print(encode(dict(schema=data["schema"], rows=count, eligible=False)))
