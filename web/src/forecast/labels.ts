@@ -1,7 +1,7 @@
 import type { Match, Model } from './report'
 
 export const names: Record<string, string> = {
-  market: '五家基线', calibrated: '五家校准', residual: '竞彩单场修正', margin: '净胜幅度',
+  market: '五家基线', calibrated: '五家校准', residual: '竞彩单场修正', margin: '净胜幅度', tilt: '单场幅度校正',
   timing: '距开球时长', six: '六家均值', rating: '常规实力分', odds_rating: '赔率实力分',
   points_rank: '积分分位', points: '场均积分', cover: '净胜球减让幅', style: '对手关系',
   lineup: '首发变化', total: '大小球约束', xg: '预期进球偏差', N5: 'N5 多家', 'N5-PIN': 'N5 平博',
@@ -14,6 +14,7 @@ export const modelInfo: Record<string, string> = {
   calibrated: '用此前核准的赛果校准五家概率中的强弱、主场和平局偏差。',
   residual: '扣除竞彩与五家之间惯常的强弱和时点差异，只用本场额外偏移修正五家校准值。',
   timing: '在五家校准基础上，考察从截止到开球的剩余时间。',
+  tilt: '只调整赢一球与赢更多的相对概率。保留各场强弱差异、胜平负和赢两球及以上的内部分布。',
   margin: '保留五家胜平负，调整赢一球、两球和更多的比例。让半球及以下的五态不变。',
   six: '五家和竞彩各自去水，六家等权。结算盘仍来自平博。',
   rating: '用实际结果与双方实力分推算的预期之差，逐场更新双方分数。',
@@ -46,7 +47,7 @@ const terms: Record<string, string> = {
   lineup_unavailable: '阵容时点或身份未通过', no_lineup: '无首发资料', no_opponents: '没有交锋或共同对手',
   no_total: '无同批大小球', invalid_total: '大小球水位不可用', incompatible_total: '大小球与胜平负不相容',
   missing_xg: '窗口内缺少 xG', member_unavailable: '成员未齐', blend_failed: '组合未收敛',
-  insufficient_history: '有效历史不足', insufficient_team_history: '球队记录不足', fit_failed: '拟合未收敛',
+  no_decisive_results: '尚无分出胜负的记录', insufficient_history: '有效历史不足', insufficient_team_history: '球队记录不足', fit_failed: '拟合未收敛',
   no_target: '无可用结算盘', inversion_failed: '进球分布反解失败', invalid_extra: '竞彩报价异常',
   no_tick: '无对应报价', water_missing: '无实际水位', water_invalid: '水位异常', line_invalid: '盘口无效',
   missing_listing: '无赛前收录凭据', late_listing: '收录晚到', listing_identity: '收录信息不符',

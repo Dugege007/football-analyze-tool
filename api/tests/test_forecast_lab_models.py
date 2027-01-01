@@ -93,3 +93,47 @@ def test_extreme_extra_cannot_interrupt_market_or_break_next_fit():
     row["models"] = predict(row["day"], [row], [], CFG)[0]
     assert "p" in row["models"]["market"] and row["models"]["residual"]["reason"] == "invalid_extra"
     assert not list(market_history([(row, label)]))
+
+
+def test_conditional_margin_frozen_strength_and_shape():
+    from app.forecast_lab.market import ConditionalMargin, winning_tail
+    records = list(market_history([example(i) for i in range(14)]))
+    for _, _, label in records:
+        label["goals"] = [3, 0]
+    fit = ConditionalMargin(records, CFG["learning"])
+    assert fit.shift > 0 and fit.decisive == 14
+    order = []
+    for i in (2, 12):
+        for h in range(-9, 10):
+            r, _ = example(i, h)
+            old = r["models"]["market"]
+            new = fit.predict(old, target(r), .01)
+            assert new["outcome"] == pytest.approx(old["outcome"], abs=1e-12)
+            if abs(h) <= 2:
+                assert new["p"] == pytest.approx(old["p"], abs=1e-12)
+            else:
+                assert new["p"] != pytest.approx(old["p"], abs=1e-6)
+            for sign in (-1, 1):
+                a, b = (winning_tail(model["margin"], sign) for model in (old, new))
+                initial, changed = (sum(v[1:]) / v[0] for v in (a, b))
+                assert math.log(changed / initial) == pytest.approx(fit.shift)
+                assert b[1] / b[2] == pytest.approx(a[1] / a[2])
+                if h == 0 and sign == 1:
+                    order.append((initial, changed))
+    assert order[0][0] > order[1][0] and order[0][1] > order[1][1]
+
+
+def test_conditional_margin_handles_draws_and_neutral_offset():
+    from app.forecast_lab.market import ConditionalMargin
+    from app.forecast_lab.probability import DIFF, forecast
+    mass = sum((DIFF == k).astype(float) / 5 for k in (-2, -1, 0, 1, 2))
+    pin = [4, 1., .9]
+    base = forecast(mass, pin, 0.)
+    records = [({"models": {"market": base}}, base["outcome"], {"goals": [1, 1]}) for _ in range(10)]
+    cfg = CFG["learning"]
+    assert ConditionalMargin(records, cfg).predict(base, pin, 0.)["reason"] == "no_decisive_results"
+    for j, (_, _, label) in enumerate(records):
+        label["goals"] = [1, 0] if j % 2 else [0, 2]
+    fit = ConditionalMargin(records, cfg)
+    assert fit.shift == pytest.approx(0.)
+    assert fit.predict(base, pin, 0.)["p"] == pytest.approx(base["p"])

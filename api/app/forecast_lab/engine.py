@@ -1,6 +1,6 @@
 """Day-frozen offline model execution."""
 from .probability import consensus, forecast, invert, missing, power
-from .market import Calibration, Margins, market_history, replacements
+from .market import Calibration, ConditionalMargin, Margins, market_history, replacements
 from .schema import BOOKS, EXTRA, fields, number, require
 
 
@@ -33,6 +33,7 @@ def predict(day, rows, history, config):
         records = list(market_history(history))
         calibration = Calibration(records, params)
         margins = Margins(records, params)
+        conditional = ConditionalMargin(records, params)
         if "context" in config:
             from .context import Context
             context = Context(records, params, config["context"])
@@ -52,6 +53,7 @@ def predict(day, rows, history, config):
             models.update(replacements(row["quote"]["odds"], pin, pressure))
             models.update(calibration.predict(row, base["outcome"], pin, pressure))
             models["margin"] = margins.predict(base, pin, pressure)
+            models["tilt"] = conditional.predict(base, pin, pressure)
             if "context" in config:
                 models.update(context.predict(row, base, pin, pressure))
             if "ensemble" in config:

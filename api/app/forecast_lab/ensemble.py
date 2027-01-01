@@ -9,7 +9,7 @@ from scipy.optimize import minimize
 from .probability import forecast, missing, state
 from .schema import fields, number, require
 
-MEMBERS = {"market", "calibrated", "residual", "timing", "margin", "six", "points", "points_rank",
+MEMBERS = {"market", "calibrated", "residual", "timing", "margin", "tilt", "six", "points", "points_rank",
            "cover", "rating", "odds_rating", "style", "xg", "lineup", "total"}
 OUTPUTS = ("blend", "selective", "confidence")
 

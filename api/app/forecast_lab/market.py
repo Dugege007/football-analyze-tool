@@ -5,8 +5,8 @@ from collections import defaultdict
 import math
 
 import numpy as np
-from scipy.optimize import minimize
-from scipy.special import logsumexp, softmax
+from scipy.optimize import brentq, minimize
+from scipy.special import expit, logsumexp, softmax
 
 from .probability import DIFF, forecast, invert, missing, power, reweight
 from .schema import BOOKS, EXTRA, timestamp
@@ -155,6 +155,59 @@ class Margins:
             observed = self.hist[(q[0] - q[2]) * sign > 0]
             p[idx] = self.params["tail_prior"] * p[idx] / p[idx].sum() + observed
         return forecast(reweight(p, q), pin, pressure, n=self.count)
+
+
+def winning_tail(dist, side):
+    # Both sides use the same ordering: one goal, two goals, ..., overflow.
+    center = len(DIFF) // 2
+    return dist[center + side::side]
+
+
+class ConditionalMargin:
+    """Common log-odds shift, retaining each match's strength and conditional tail shape."""
+
+    def __init__(self, records, params):
+        self.n = len(records)
+        self.shift = None
+        self.decisive = 0
+        self.reason = "insufficient_history"
+        if self.n < params["minimum"]:
+            return
+        offsets = []
+        multi = 0
+        for row, _, label in records:
+            diff = label["goals"][0] - label["goals"][1]
+            if diff == 0:
+                continue
+            tail = winning_tail(row["models"]["market"]["margin"], 1 if diff > 0 else -1)
+            offsets.append(math.log(math.fsum(tail[1:])) - math.log(tail[0]))
+            multi += int(abs(diff) >= 2)
+        self.decisive = len(offsets)
+        if not offsets:
+            self.reason = "no_decisive_results"
+            return
+        x = np.array(offsets)
+        ridge = params["ridge"]
+
+        def gradient(z):
+            return expit(x + z).sum() - multi + ridge * z
+
+        # The derivative is strictly increasing and bracketed by |z| > n / ridge.
+        limit = self.decisive / ridge + 1.
+        self.shift = brentq(gradient, -limit, limit)
+
+    def predict(self, base, pin, pressure):
+        if self.shift is None:
+            return missing(self.reason, n=self.n)
+        p = np.array(base["margin"])
+        for sign in (-1, 1):
+            tail = winning_tail(p, sign)
+            multi = math.fsum(tail[1:])
+            total = tail[0] + multi
+            z = math.log(multi) - math.log(tail[0]) + self.shift
+            tail[0] = total * expit(-z)
+            tail[1:] *= total * expit(z) / multi
+        return forecast(p, pin, pressure, n=self.n, decisive=self.decisive, log_shift=self.shift)
 
 
 def replacements(odds, pin, pressure):

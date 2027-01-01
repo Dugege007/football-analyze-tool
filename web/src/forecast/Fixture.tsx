@@ -13,7 +13,7 @@ export function Reasons({ row }: { row: Match }) {
 function Factors({ model }: { model: Model }) {
   const details = model.detail
   const entries = Object.entries({
-    n: '可用训练场', factor: '本场特征', gain: '修正系数', edge: '方向偏差',
+    n: '可用训练场', decisive: '有胜者场次', log_shift: '条件对数比修正', factor: '本场特征', gain: '修正系数', edge: '方向偏差',
     total_rate: '总进球期望', share: '大球有效占比', spread: '成员分歧',
     confidence: '最高状态概率', upper: '分歧上限', lower: '置信度下限', target: '目标覆盖率',
     rho_used: '低比分相关参数',
@@ -26,7 +26,7 @@ function Factors({ model }: { model: Model }) {
     <summary>模型依据</summary>
     <dl className="fl-kv">
       {entries.map(([k, title]) => <div key={k}><dt>{title}</dt>
-        <dd>{fmt(details[k] as number, k === 'n' ? 0 : ['spread', 'upper'].includes(k) ? 7 : 4)}</dd></div>)}
+        <dd>{fmt(details[k] as number, ['n', 'decisive'].includes(k) ? 0 : ['spread', 'upper'].includes(k) ? 7 : 4)}</dd></div>)}
       {pairs.map(([k, title]) => <div key={k}><dt>{title}</dt>
         <dd>{(details[k] as number[]).map(x => fmt(x, k === 'recent' ? 0 : 4)).join(' / ')}</dd></div>)}
       {mix.map(([k, value]) => typeof value === 'number' ? <div key={k}><dt>{label(k)}</dt><dd>{pct(value)}</dd></div> : null)}

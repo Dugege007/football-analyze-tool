@@ -104,6 +104,11 @@ class Ledger:
                                       (self.seq + 1, checksum, self.tail))
             require(updated.rowcount == 1, "journal changed; reopen")
             self.db.execute("INSERT INTO journal VALUES (?,?,?)", (self.seq + 1, raw, checksum))
+            if kind == "seal" and payload["mode"] == "live":
+                # The writer may have waited for another connection even after fitting completed.
+                check = datetime.now(BJ)
+                require(check >= now and all(check < timestamp(r["cut"]) for r in payload["rows"]),
+                        "seal missed deadline during write")
         # Do not retain references to the caller's inputs.
         self._remember(parse(raw), checksum)
         return checksum
@@ -151,13 +156,16 @@ class Ledger:
                 and not any(r["fixture"] in self.fixtures for r in rows),
                 "fixture already sealed")
         train = self.history(day)
+        training = digest([[r["key"], digest(s)] for r, s in train])
+        require(all(event["training"] == training for (d, _), (event, _) in self.seals.items() if d == day),
+                "same-day training changed; start a new experiment")
         predictions = forecast(day, rows, train, config)
         require(len(predictions) == len(rows), "prediction count mismatch")
         for row, models in zip(rows, predictions, strict=True):
             row["models"] = models
         payload = dict(day=day, slot=slot, mode=slate["mode"], input=request, config=signature, program=software,
                        pressure=config["pressure"], excluded=excluded,
-                       trained=len(train), training=digest([[r["key"], digest(s)] for r, s in train]),
+                       trained=len(train), training=training,
                        freeze=midnight(day).isoformat(), rows=rows)
         saved = datetime.now(BJ)
         if slate["mode"] == "live":

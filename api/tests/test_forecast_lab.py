@@ -243,3 +243,52 @@ def test_cli_accepts_explicit_configuration_section(tmp_path, monkeypatch):
     runpy.run_path(str(entry), run_name="__main__")
     with open_lab(tmp_path, readonly=True) as lab:
         assert lab.config == digest(DEMO)
+
+
+def test_late_old_feedback_must_not_change_the_same_day_training_set(tmp_path):
+    slate, label = one()
+    tomorrow = dict(slate, day="2024-01-03", rows=[])
+    with open_lab(tmp_path, create=True) as lab:
+        lab.seal(slate, DEMO, predict)
+        a = lab.seal(tomorrow, DEMO, predict, slot="a")
+        lab.seal(tomorrow, DEMO, predict, slot="b")
+        lab.update([label])
+        with pytest.raises(ValueError, match="same-day"):
+            lab.seal(tomorrow, DEMO, predict, slot="c")
+        assert lab.seal(tomorrow, DEMO, predict, slot="a") == a
+        assert lab.seq == 4 and len(lab.seals) == 3
+
+
+def test_live_write_wait_crosses_cut_and_rolls_back(tmp_path, monkeypatch):
+    slate, _ = one("live")
+    early = timestamp("2024-01-01T18:55:00+08:00")
+    late = timestamp("2024-01-01T19:00:00+08:00")
+    moments = iter([early, early, late, early, early, early])
+
+    class Clock:
+        @staticmethod
+        def now(_):
+            return next(moments)
+
+    monkeypatch.setattr("app.forecast_lab.ledger.datetime", Clock)
+    with open_lab(tmp_path, create=True) as lab:
+        with pytest.raises(ValueError, match="during write"):
+            lab.seal(slate, DEMO, predict)
+        assert lab.seq == 0
+    with open_lab(tmp_path) as lab:
+        assert lab.seq == 0
+        lab.seal(slate, DEMO, predict)
+        assert lab.seq == 1
+
+
+def test_two_writers_cannot_fork_the_journal(tmp_path):
+    slate, _ = one()
+    with open_lab(tmp_path, create=True) as first, open_lab(tmp_path) as second:
+        first.seal(slate, DEMO, predict)
+        with pytest.raises(ValueError, match="reopen"):
+            second.seal(dict(slate, rows=[]), DEMO, predict)
+        assert second.seq == 0
+    with open_lab(tmp_path, readonly=True) as final:
+        assert final.seq == 1 and len(final.rows) == 1
+    with pytest.raises(ValueError):
+        timestamp("2024-01-01T19:00:00+08:60")

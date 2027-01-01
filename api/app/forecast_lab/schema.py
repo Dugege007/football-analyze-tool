@@ -60,7 +60,7 @@ def number(value, lo, hi):
 
 def timestamp(value):
     require(type(value) is str and re.fullmatch(
-        r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-]\d{2}:\d{2})", value),
+        r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)", value),
         "timestamp with explicit offset required")
     return datetime.fromisoformat(value).astimezone(BJ)
 
