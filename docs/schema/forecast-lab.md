@@ -39,3 +39,26 @@
 - 文件只存本机隔离目录，不提交真实记录、调好参数、逐场预测或由真实输入生成的样例。公开模板为空。合成演示参数只作用于演示。系统业务库、默认策略、自动建档及部署流程保持不变。
 - 合成时钟、回补和历史档均不能当实际赛前。确认未来窗口前需预登记资料范围、版本、覆盖、有效周数、停止与开封条件。报告不自动修改原方案或决定启用。
 - 数据引入、模型和页面分别可撤回。保留前一版本文件，在新目录执行新规则。旧报告应可用对应版本核对，不原地升级。按[卡片](analysis-tool-tasks.md#fat-014)进行分段验证与回写。
+
+## 5. 离线复查入口
+
+在仓库根目录、已安装 `api/requirements.txt` 的 Python 环境运行。输出使用本机忽略目录，选择未占用的报告文件名。
+
+```powershell
+python api/scripts/forecast_lab.py demo --store data/lab-example --out data/lab-example/demo.json
+python api/scripts/forecast_lab.py verify --store data/lab-example
+python api/scripts/forecast_lab.py report --store data/lab-example --as-of 2024-01-02T00:00:00+08:00 --out data/lab-example/early.json
+```
+
+使用自备资料时，按日执行以下步骤。每个实验使用独立目录，合成、历史与实际接收三者不能混用。同一竞彩日分不同开球批次封存时，每个批次指定独立 `--slot`，同一比赛不重复封存。
+
+```powershell
+python api/scripts/forecast_lab.py seal --store data/lab-run --slate data/slate.json --params data/params.json
+python api/scripts/forecast_lab.py score --store data/lab-run --results data/results.json
+python api/scripts/forecast_lab.py report --store data/lab-run --out data/lab-run/review.json
+```
+
+- [合成生成器](../../api/app/forecast_lab/demo.py)提供可运行的单场和跨日样例。清单为 `{mode, day, rows}`，模式为 `demo`、`history`、`live`。时刻必须含时区。历史模式的名单可为空。实收模式须在比赛日零点后、所有目标截止前运行，仅表示本机记录，不能独立证明真实前向。
+- 每行包含 `key, fixture, league, scope, home, away, kickoff, revision, listing, batches`。球队标识须稳定，当前只接受未改期版本 0 自动入组。可附更早 `original_cut`。收录证明包括比赛键、双方、开球、外部比赛标识、版本、来源、收到时刻和原件 SHA-256。每个批次包含双方、外部比赛标识、版本、原件证据以及 `odds` 和 `lines` 两个机构映射。按有效批次的最新接收时刻选取，禁止从别批补缺。市场键、字段类型和失败规则见[输入校验](../../api/app/forecast_lab/schema.py)。
+- 成绩文件为数组，每场一次一条，必须引用已封存的比赛键、双方、开球、比赛标识及版本。提交 `status, received, cleared, source, digest`。仅 `confirmed` 可附必填的 `goals` 和可选 `xg`。其它状态为 `pending, disputed, refund, cancelled`。以开球加 4 小时、收到与核准的最晚时刻保护有效赛果。实收再叠加本机追加时刻。训练及复查只用在相应边界之前可见的版本。
+- 首次创建工作目录下的 `forecast-lab.sqlite3`。只读 `verify` 核对所有事件和末端摘要。报告不覆盖同名文件。各次运行请保持程序版本一致，输入修正、参数或程序变化时另开目录。不要提交实验文件。
