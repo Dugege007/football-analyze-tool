@@ -19,7 +19,8 @@ def market(row, pressure):
 
 
 def predict(day, rows, history, config):
-    fields(config, ("pressure",), ("learning", "n5"))
+    fields(config, ("pressure",), ("learning", "n5", "context"))
+    require("context" not in config or "learning" in config, "context requires learning")
     pressure = number(config["pressure"], 0, .5)
     results = [{} if r["reasons"] else {"market": market(r, pressure)} for r in rows]
     if "learning" in config:
@@ -31,6 +32,9 @@ def predict(day, rows, history, config):
         records = list(market_history(history))
         calibration = Calibration(records, params)
         margins = Margins(records, params)
+        if "context" in config:
+            from .context import Context
+            context = Context(records, params, config["context"])
         for row, models in zip(rows, results, strict=True):
             base = models.get("market", {})
             if "p" not in base or not row["paired"]:
@@ -44,6 +48,8 @@ def predict(day, rows, history, config):
             models.update(replacements(row["quote"]["odds"], pin, pressure))
             models.update(calibration.predict(row, base["outcome"], pin, pressure))
             models["margin"] = margins.predict(base, pin, pressure)
+            if "context" in config:
+                models.update(context.predict(row, base, pin, pressure))
     if "n5" in config:
         from . import n5
         model = n5.fit(day, history, config["n5"])

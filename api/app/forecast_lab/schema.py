@@ -107,7 +107,7 @@ def _choose(row, cut, now):
     require(isinstance(row["batches"], list), "batches must be an array")
     for q in row["batches"]:
         fields(q, ("fixture", "revision", "home", "away", "digest", "source", "received", "odds",
-                   "lines", "water"), ("total", "blocked", "quoted", "backfill"))
+                   "lines", "water"), ("total", "total_water", "blocked", "quoted", "backfill"))
         when = proof(q)
         for name in ("blocked", "backfill"):
             require(type(q.get(name, False)) is bool, "invalid quote flag")
@@ -122,7 +122,12 @@ def _choose(row, cut, now):
                 and all(v in {"actual", "tier_midpoint", "unknown"} for v in water.values()),
                 "invalid water metadata")
         if "total" in q:
-            require(not line_problem(q["total"], total=True), "invalid goal line")
+            require(isinstance(q["total"], list) and len(q["total"]) == 3
+                    and all(x is None or type(x) in (float, int) for x in q["total"]),
+                    "total must be a numeric triple")
+        if "total_water" in q:
+            require("total" in q and q["total_water"] in {"actual", "tier_midpoint", "unknown"},
+                    "invalid total water metadata")
         if not _same_match(q, row):
             problems.add("quote_identity")
         elif when >= cut or when > now:
@@ -201,7 +206,8 @@ def lineup(row, cut, now, skipped):
         fields(src, ("fixture", "revision", "home", "away", "digest", "source", "received",
                      "home_strength", "away_strength"))
         when = proof(src)
-        if not _same_match(src, row) or when >= cut or when > now or (sides and when <= sides[0][0]):
+        if (not _same_match(src, row) or when >= cut or when > now
+                or (sides and (when <= sides[0][0] or src["digest"] == item["expected"]["digest"]))):
             skipped.append("lineup_unavailable")
             return None
         sides.append((when, number(src["home_strength"], 0, 1) - number(src["away_strength"], 0, 1)))

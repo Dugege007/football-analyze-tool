@@ -72,7 +72,7 @@ def from_logits(logits, pin, pressure, **detail):
     try:
         dist, _ = invert(q)
     except ValueError:
-        return missing("inversion_failed")
+        return missing("inversion_failed", **detail)
     return forecast(dist, pin, pressure, **detail)
 
 

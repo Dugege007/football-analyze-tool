@@ -9,7 +9,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "api"), str(ROOT)]
 
-from app.forecast_lab.demo import DEMO, examples
+from app.forecast_lab.demo import DEMO, SEASON, examples, season
 from app.forecast_lab.engine import predict
 from app.forecast_lab.ledger import open_lab
 from app.forecast_lab.report import report
@@ -34,6 +34,8 @@ def main():
             sub.add_argument("--results", required=True)
         if name in ("demo", "report"):
             sub.add_argument("--out", type=Path, required=True)
+        if name == "demo":
+            sub.add_argument("--season", action="store_true", help="use a longer fictional season")
         if name == "report":
             sub.add_argument("--as-of", type=timestamp)
     args = parser.parse_args()
@@ -48,8 +50,8 @@ def main():
         elif args.cmd == "score":
             print(encode({"added": lab.update(read(args.results))}))
         elif args.cmd == "demo":
-            for slate, results in examples():
-                lab.seal(slate, DEMO, predict)
+            for slate, results in (season() if args.season else examples()):
+                lab.seal(slate, SEASON if args.season else DEMO, predict)
                 lab.update(results)
         if args.cmd in ("demo", "report"):
             data = encode(report(lab, getattr(args, "as_of", None)))
