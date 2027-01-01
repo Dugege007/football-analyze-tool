@@ -209,3 +209,41 @@ def test_commands_keep_new_files_separate(tmp_path, monkeypatch):
     assert raw.read_bytes() == original
     with pytest.raises(SystemExit):
         cli("example", "--teams", "--stats", "--out", raw)
+
+
+@pytest.mark.parametrize("mode", ["stats", "teams", "blend"])
+def test_explicit_policy_is_complete_and_excludes_other_sections(tmp_path, mode, monkeypatch):
+    from app.rolling_forecast.panel import example, replay
+    from app.rolling_forecast.teams import team_example, teams
+
+    base = Path(__file__).resolve().parents[2]
+    script = base / "api/scripts/forecast_rolling.py"
+    default = json.loads((base / "config/strategy_params.example.json").read_bytes())["ForecastRolling"]
+    create, apply = {"stats": (stats_example, stats), "teams": (team_example, teams),
+                     "blend": (example, replay)}[mode]
+    src, cfg, dst = (tmp_path / f"{k}.json" for k in ("data", "policy", "out"))
+    data = create()
+    chosen = {k: deepcopy(data[k]) for k in default if k in data}
+    for k in chosen:
+        assert set(chosen[k]) == set(default[k])
+        assert all(v is None for v in default[k].values())
+    chosen["policy"]["rate"] = 0.
+    expected = apply({**data, **chosen}, AT)
+
+    def call(settings):
+        cfg.write_text(json.dumps(settings), encoding="utf-8-sig")
+        monkeypatch.setattr(sys, "argv", [str(script), mode, "--input", str(src), "--at", AT,
+                                         "--out", str(dst), "--policy", str(cfg)])
+        runpy.run_path(str(script), run_name="__main__")
+
+    src.write_text(json.dumps(data), encoding="utf-8")
+    for wrong in [None, {}, default, {"ForecastRolling": None}, {"policy": {}}]:
+        with pytest.raises(SystemExit):
+            call(wrong)
+        assert not dst.exists()
+    call({"ForecastRolling": {**default, **chosen}, "other": "not-for-export"})
+    assert json.loads(dst.read_bytes()) == expected and "not-for-export" not in dst.read_text("utf8")
+    dst = tmp_path / "separate.json"
+    src.write_text(json.dumps({k: v for k, v in data.items() if k not in chosen}), encoding="utf-8")
+    call(chosen)
+    assert json.loads(dst.read_bytes()) == expected

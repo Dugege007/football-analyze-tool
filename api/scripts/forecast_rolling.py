@@ -16,6 +16,25 @@ from app.rolling_forecast.teams import team_example, teams
 LIMIT = 64 * 1024 * 1024
 
 
+def read_json(path):
+    with path.open("rb") as stream:
+        raw = stream.read(LIMIT + 1)
+    require(len(raw) <= LIMIT, "input exceeds 64 MiB")
+    return parse(raw.decode("utf-8-sig"))
+
+
+def with_policy(document, path, action):
+    require(isinstance(document, dict), "input object required")
+    source = read_json(path)
+    require(isinstance(source, dict), "settings object required")
+    cfg = source.get("ForecastRolling", source)
+    sections = {"blend": ("policy",), "teams": ("policy", "history"),
+                "stats": ("policy", "statistics")}[action]
+    require(isinstance(cfg, dict) and all(isinstance(cfg.get(k), dict) for k in sections),
+            "provide complete ForecastRolling sections: " + ", ".join(sections))
+    return {**document, **{k: cfg[k] for k in sections}}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
@@ -29,6 +48,7 @@ def main():
                               ("teams", "estimate team ratings from earlier quotes")):
         panel = commands.add_parser(name, help=description)
         panel.add_argument("--input", type=Path, required=True)
+        panel.add_argument("--policy", type=Path, help="explicit settings or a ForecastRolling section")
         panel.add_argument("--at", required=True, help="evaluation as-of time with UTC offset")
         panel.add_argument("--out", type=Path, required=True)
     template = commands.add_parser("example", help="write a fictional forecast panel")
@@ -51,11 +71,11 @@ def main():
         data = factory()
         count = len(data["rows"])
     else:
-        with args.input.open("rb") as stream:
-            raw = stream.read(LIMIT + 1)
-        require(len(raw) <= LIMIT, "input exceeds 64 MiB")
+        supplied = read_json(args.input)
+        if args.policy:
+            supplied = with_policy(supplied, args.policy, args.action)
         run = {"teams": teams, "stats": stats, "blend": replay}[args.action]
-        data = run(parse(raw.decode("utf-8-sig")), args.at)
+        data = run(supplied, args.at)
         count = len(data["rows"])
     content = (encode(data) + "\n").encode("utf-8")
     require(len(content) <= LIMIT, "output exceeds 64 MiB; reduce the sample or candidate count")
