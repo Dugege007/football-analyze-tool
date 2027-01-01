@@ -50,6 +50,16 @@ python api/scripts/forecast_lab.py verify --store data/lab-example
 python api/scripts/forecast_lab.py report --store data/lab-example --as-of 2024-01-02T00:00:00+08:00 --out data/lab-example/early.json
 ```
 
+## 12. 只核对来源，不看比分
+
+在有完整赛前资料和独立反馈收件回执时，用单独的入口按北京自然周核对资料。起点须为周一。指定周数与含时区的复查上界。只读取 `slates/YYYY-MM-DD.json` 和可选的 `receipts/YYYY-MM-DD.json`，不访问 `results`、模型或封存库。回执为数组，字段包括 `key, fixture, home, away, kickoff, revision, source, digest, received, cleared, status`。禁止 `goals`、`xg` 等结果或预测字段。每场每份检查只接收一个待核对版本。
+
+```powershell
+python api/scripts/forecast_sources.py --folder data/lab-input --monday 2024-01-01 --weeks 2 --as-of 2024-01-16T00:00:00+08:00 --out data/lab-input/coverage.json
+```
+
+未提交清单、提交空清单、缺回执和已收到未核准分别统计。赛程中排除的候选计入总量。报价齐备和具备实际收录凭据分列。有效回执需引用相同身份且在复查上界之前可见。不同模式不得混算。检查不重放实际封存，不能证明当时已经预测。报告只给出缺口和覆盖率，不含逐场价格、比分、预测、方向或收益，不判断能否启用。
+
 ## 11. 同日多批与更正
 
 同日多次封存必须使用相同的有效训练集摘要。历史资料若在两批之间补入零点以前就可见的赛果或更正，当前目录保留原封存，拒绝追加不一致的当日批次。需要纳入新证据时从新目录复算。真实赛前封存会在写事务内再查一次本机时间，排队写入已越过截止时撤销该批。时间戳需要明确且合法的时区偏移。
