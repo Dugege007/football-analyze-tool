@@ -4,6 +4,9 @@ import { MAX_SIZE, parseLocal } from './report'
 import type { Adaptive } from './adaptive'
 import AdaptiveLab from './AdaptiveLab'
 import adaptiveDemo from './adaptive-demo.json?raw'
+import type { Rolling } from './rolling'
+import RollingLab from './RollingLab'
+import rollingDemo from './rolling-demo.json?raw'
 import { at, explain, shortKey, team } from './labels'
 import Overview from './Overview'
 import Fixture from './Fixture'
@@ -101,13 +104,13 @@ function Viewer({ doc, wanted }: { doc: Report, wanted?: string }) {
   </div>
 }
 
-type State = { doc?: Report | Adaptive, error?: string, loading?: boolean, file?: string, revision: number }
+type State = { doc?: Report | Adaptive | Rolling, error?: string, loading?: boolean, file?: string, revision: number, example?: boolean }
 
 function decode(json: string, file: string, revision: number): State {
   try {
-    return { doc: parseLocal(json), file, revision }
+    return { doc: parseLocal(json), file, revision, example: json === rollingDemo }
   } catch {
-    return { error: '无法读取报告。请使用 forecast-lab/1 或 forecast-adaptive/1 格式的 JSON，核对版本、比赛和评分是否完整。', revision }
+    return { error: '无法读取报告。请使用 forecast-lab/1、forecast-adaptive/1 或 forecast-rolling/1 格式的 JSON，核对版本、比赛和评分是否完整。', revision }
   }
 }
 
@@ -134,8 +137,11 @@ export default function Lab({ initial, wanted }: {initial?: string, wanted?: str
     <header className="fl-header">
       <div>
         <div className="fl-title"><h1>预测工作台</h1>
-          {doc?.mode && <span className={'fl-badge ' + doc.mode}>{explain(doc.mode)}</span>}</div>
-        <div className="fl-muted">{doc?.days.length ? <>{doc.days[0].day} 至 {doc.days.at(-1)!.day}　·　{state.file}</> :
+          {doc?.schema === 'forecast-rolling/1' ? <span className="fl-badge history">滚动模拟</span>
+            : doc?.mode && <span className={'fl-badge ' + doc.mode}>{explain(doc.mode)}</span>}</div>
+        <div className="fl-muted">{doc?.schema === 'forecast-rolling/1'
+          ? <>{doc.rows[0].day} 至 {doc.rows.at(-1)!.day}　·　{state.file}</>
+          : doc?.days.length ? <>{doc.days[0].day} 至 {doc.days.at(-1)!.day}　·　{state.file}</> :
           '只在本机读取，关闭页面后不保留文件'}</div>
       </div>
       <div className="fl-actions">
@@ -152,6 +158,7 @@ export default function Lab({ initial, wanted }: {initial?: string, wanted?: str
     {error && <p className="fl-alert" role="alert">{error}</p>}
     {loading && <p className="fl-empty" role="status">正在本机核对概率和评分…</p>}
     {doc?.schema === 'forecast-adaptive/1' && <AdaptiveLab key={state.revision} doc={doc} wanted={wanted}/>}
+    {doc?.schema === 'forecast-rolling/1' && <RollingLab key={state.revision} doc={doc} wanted={wanted} demo={!!state.example}/>}
     {doc?.schema === 'forecast-lab/1' && <>
       <p className="fl-context">{doc.mode === 'history'
         ? '使用已见历史资料，只用于复查。结果不能证明未来表现。'
@@ -166,6 +173,7 @@ export default function Lab({ initial, wanted }: {initial?: string, wanted?: str
       <div className="fl-actions">
         <button className="fl-button" onClick={() => setState(decode(demo, '两日样例', ++current.current))}>查看两日合成样例</button>
         <button className="fl-button" onClick={() => setState(decode(adaptiveDemo, '自适应样例', ++current.current))}>查看自适应预测样例</button>
+        <button className="fl-button" onClick={() => setState(decode(rollingDemo, '滚动样例', ++current.current))}>查看滚动模拟样例</button>
       </div>
       <details><summary>生成完整跨月演示</summary>
         <p>在安装了 API 依赖的项目根目录运行，选择新目录和未使用的文件名。生成后用本页打开 demo.json。</p>

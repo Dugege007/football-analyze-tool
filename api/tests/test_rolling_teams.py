@@ -71,6 +71,20 @@ def test_rolling_admission_order_and_no_same_day_or_own_price_effect():
     assert not without_feedback["overall"]["scored"]
 
 
+def test_display_labels_are_never_merged_with_team_and_league_ids():
+    data = team_example()
+    expected = teams(data, AT)
+    for r in data["rows"]:
+        r["display"] = dict(home="主队", away="客队", league="展示名")
+    report = teams(data, AT)
+    for row in report["rows"]:
+        assert row.pop("display") == data["rows"][0]["display"]
+    assert report == expected
+    data["rows"][0]["display"]["away"] = ""
+    with pytest.raises(ValueError):
+        teams(data, AT)
+
+
 def test_overnight_fixture_and_late_or_unseen_prices_cannot_leak():
     data = team_example()
     r = data["rows"][0]

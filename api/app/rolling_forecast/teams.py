@@ -116,7 +116,7 @@ class _History:
 
 def _input(item, at):
     fields(item, ("key", "day", "league", "home", "away", "kickoff", "produced"),
-           ("models", "price", "result"))
+           ("models", "price", "result", "display"))
     day, kickoff, made, cutoff = window(item)
     if made > at:
         return None
@@ -131,8 +131,9 @@ def _input(item, at):
     require(isinstance(extra, dict) and not ({"team", "context"} & extra.keys()),
             "team and context are reserved")
     row["models"] = dict(extra)
-    if "result" in item:
-        row["result"] = item["result"]
+    for key_name in ("result", "display"):
+        if key_name in item:
+            row[key_name] = item[key_name]
     ids = dict(home=home, away=away)
     price = item.get("price")
     if price is None:

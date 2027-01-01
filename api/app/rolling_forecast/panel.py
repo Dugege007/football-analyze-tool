@@ -25,12 +25,15 @@ def window(r):
 
 
 def _row(r, cfg):
-    fields(r, ("key", "day", "league", "kickoff", "produced", "models"), ("result",))
+    fields(r, ("key", "day", "league", "kickoff", "produced", "models"), ("result", "display"))
     _, kickoff, made, _ = window(r)
     validate_vectors(r["models"], cfg)
     require(identity(r["league"]) not in RESERVED, "reserved group name")
     record = dict(key=identity(r["key"]), day=r["day"], league=r["league"],
                   produced=made.isoformat(), kickoff=kickoff.isoformat(), models=r["models"])
+    if "display" in r:
+        fields(r["display"], ("home", "away", "league"))
+        record["display"] = {k: identity(v) for k, v in r["display"].items()}
     result = r.get("result")
     if result is not None:
         fields(result, ("actual", "received", "strength"), ("cleared",))

@@ -1,0 +1,49 @@
+.roll-filter, .roll-find { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.roll-filter label { flex: 1 1 140px; font-size: 13px; color: var(--muted); min-width: 0; }
+.fl .roll-filter select { display: block; width: 100%; margin-top: 4px; color: var(--ink); font-size: 14px; }
+.roll-filter [role=status] { margin-left: auto; padding-left: 18px; border-left: 1px solid var(--edge); }
+.roll-filter b { display: block; font-size: 21px; }
+.fl .roll-head { margin: 18px 0 6px; font-size: 15px; }
+.roll-scroll { overflow-x: auto; }
+.roll-scroll table { width: 100%; font: inherit; border-collapse: collapse; }
+.roll-scroll th, .roll-scroll td { padding: 10px; border-bottom: 1px solid var(--edge); color: var(--ink); text-align: right; }
+.roll-scroll th:first-child { text-align: left; min-width: 100px; }
+.roll-scroll thead th { font-weight: 500; color: var(--muted); background: #f4f8fa; }
+.roll-scroll table td, .roll-scroll thead th { white-space: nowrap; }
+.roll-scroll tbody tr:hover { background: #f5fbfa; }
+.roll-outcomes { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); margin-block: 18px; gap: 20px; }
+.roll-outcomes b { display: block; font-size: 21px; }
+.roll-meter { background: #e5eaef; border-radius: 3px; overflow: hidden; margin: 6px 0; }
+.roll-meter i { display: block; height: 7px; background: var(--sea); }
+.roll-outcomes > div:nth-child(2) i { background: #92731c; }
+.roll-outcomes > div:last-child i { background: var(--blue); }
+.roll-basis { padding: 12px 16px; border-radius: 8px; background: #edf6f6; }
+.roll-basis div { color: #355762; margin: 4px 0; }
+.roll-find input { flex: 1 1 180px; }
+.roll-find select { flex: 2 1 250px; }
+@media (max-width: 620px) {
+  .roll-filter { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .roll-filter [role=status] { width: 100%; border: 0; padding: 0; }
+  .roll-filter [role=status]:nth-child(5) { grid-column: 1/-1; display: flex; align-items: center; justify-content: space-between; }
+  .roll-filter b { font-size: 17px; }
+  .roll-filter small { font-size: 12px; }
+  .fl .roll-filter select { padding-inline: 6px; font-size: 13px; }
+  .roll-find .fl-actions { justify-content: space-between; flex-basis: 100%; }
+  .roll-outcomes { gap: 10px; }
+  .roll-outcomes b { font-size: clamp(15px, 4vw, 20px); }
+  .roll-outcomes small { font-size: 12px; }
+  .roll-scroll table, .roll-scroll tbody { display: block; }
+  .roll-scroll thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .roll-scroll tr {
+    display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: center;
+    padding: 10px 0; row-gap: 6px; border-bottom: 1px solid var(--edge);
+  }
+  .roll-scroll th, .roll-scroll td { font-size: 13px; padding: 1px; border: none; }
+  .roll-scroll td[data-label]::before { content: attr(data-label); display: block; font-size: 12px; color: var(--muted); }
+  .roll-scroll th:first-child { grid-column: 1 / 3; min-width: 0; }
+  .roll-score td:nth-child(3), .roll-share td:nth-child(2) { text-align: left; }
+  .roll-share td:nth-child(5), .roll-share td[colspan] { grid-column: 3; grid-row: 1; }
+  .roll-share td:nth-child(6) { grid-column: 1 / -1; }
+  .roll-share td:nth-child(6)::before { display: inline; margin-right: 8px; }
+  .roll-basis { padding: 10px; font-size: 13px; }
+}

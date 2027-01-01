@@ -1,4 +1,5 @@
 import { checkAdaptive, type Adaptive } from './adaptive.ts'
+import { checkRolling, type Rolling } from './rolling.ts'
 
 /** Only local JSON documents are accepted. No API client, network access or persistence. */
 export type Counts = Record<string, number>
@@ -148,8 +149,9 @@ function match(r: Match, names: Set<string>) {
   for (const k of Object.keys(r.scores)) check(r.goals && r.models[k]?.p)
 }
 
-export function parseLocal(json: string): Report | Adaptive {
+export function parseLocal(json: string): Report | Adaptive | Rolling {
   const doc = parseFile(json)
+  if (doc?.schema === 'forecast-rolling/1') return checkRolling(doc)
   return doc?.schema === 'forecast-adaptive/1' ? checkAdaptive(doc) : checkReport(doc)
 }
 
@@ -159,13 +161,13 @@ export function parseReport(json: string): Report {
   return checkReport(doc)
 }
 
-function parseFile(json: string): Report | Adaptive {
+function parseFile(json: string): Report | Adaptive | Rolling {
   check(json.length <= MAX_SIZE)
   const doc = JSON.parse(json.replace(/^\uFEFF/, ''), (key, value) => {
     check(key !== '__proto__' && key !== 'constructor' && key !== 'prototype' &&
           (typeof value !== 'number' || num(value)))
     return value
-  }) as Report | Adaptive
+  }) as Report | Adaptive | Rolling
   return doc
 }
 

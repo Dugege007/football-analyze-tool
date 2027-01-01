@@ -86,3 +86,45 @@ for (const mutate of [
   assert.throws(() => parseLocal(JSON.stringify(bad)), 'accepted invalid adaptive document: ' + String(mutate))
 }
 console.log('adaptive replay checks passed')
+
+const rolling = readFileSync(new URL('../src/forecast/rolling-demo.json', import.meta.url), 'utf8')
+const panel = parseLocal(rolling)
+assert.equal(panel.overall.n, 6)
+assert.equal(panel.overall.scored, 5)
+assert.equal(panel.overall.candidates.alternate.scored, 4)
+assert.equal(panel.rows[0].history.home_mass, 0)
+assert(panel.rows[1].history.overall_mass > 0)
+assert.equal(panel.rows.at(-1).scores, undefined)
+assert.throws(() => parseReport(rolling))
+const plain = JSON.parse(rolling)
+delete plain.history_policy
+for (const r of plain.rows) delete r.history
+assert.equal(parseLocal(JSON.stringify(plain)).schema, 'forecast-rolling/1')
+for (const mutate of [
+  d => { d.eligible = true },
+  d => { d.at = '2024-03-06T11:59:59+08:00' },
+  d => { d.policy.reference = 'absent' },
+  d => { d.policy.rate = -1 },
+  d => { d.history_policy.noise = 0 },
+  d => { d.rows[1].display = {home: {}, away: 'A', league: 'B'} },
+  d => { d.rows[0].history.away_mass = 1 },
+  d => { d.rows[0].history.price = 'invisible' },
+  d => { d.rows[1].key = d.rows[0].key },
+  d => { d.rows[0].kickoff = '2024-03-01T13:00:00+08:00' },
+  d => { d.rows[1].feedback.ready = '2024-03-02T22:59:59.999999+08:00' },
+  d => { d.rows.at(-1).scores = d.rows[0].scores },
+  d => { d.rows[1].model_scores.team.nll += .01 },
+  d => { d.rows[0].models.team = [.5,.3,.2] },
+  d => { d.rows[1].prediction.league.p.reverse() },
+  d => { d.rows[0].prediction.fixed.shares.team = 0 },
+  d => { d.rows[0].prediction.support.alternate.overall = -1 },
+  d => { d.overall.metrics.league.delta_nll = 42 },
+  d => { d.overall.candidates.alternate.reference_nll = d.overall.metrics.reference.nll },
+  d => { d.months['2024-03'].scored -= 1 },
+  d => { delete d.leagues.B },
+]) {
+  const bad = JSON.parse(rolling)
+  mutate(bad)
+  assert.throws(() => parseLocal(JSON.stringify(bad)), 'accepted invalid rolling document: ' + String(mutate))
+}
+console.log('rolling forecast checks passed')
