@@ -25,6 +25,7 @@
 | N1 | `generate_shadow_predictions.py` | `home_mid_open_lo`、`home_mid_open_hi`、`home_high_close` |
 | N4 | `generate_shadow_predictions.py` | `dev_abs`、`open_upper_water_min` |
 | S8 | `generate_shadow_predictions.py` | `upper_water_change_max`、`euro_flat_rel`、`jc_flat_rel`、`level_rank_diff_max` |
+| ForecastLab | [本机预测实验](schema/forecast-lab.md)显式传入，独立于默认预测 | `pressure` 压力扣减；`learning.minimum` 已知最低训练场数、`ridge` 正则强度、`tail_prior` 幅度先验样本权重 |
 | N5 | `scripts/model/dc_model.py`、`api/app/shadow_evaluable.py` | `window_days`、`half_life_days`、`min_team_n`、`min_league_n`、`min_team_wn`、`min_league_wn`、`edge_delta` |
 
 每个键的含义见对应脚本里的注释和 `docs/schema/` 下的方法论文档。文档里出现的具体数字已被替换为“…”。

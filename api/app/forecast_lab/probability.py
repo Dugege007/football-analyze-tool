@@ -28,8 +28,11 @@ def power(odds):
     def deviation(k):
         return sum(x ** (-k) for x in odds) - 1
 
-    k = brentq(deviation, 0., 256., xtol=1e-13)
-    return tuple(probabilities([x ** (-k) for x in odds], 3))
+    upper = max(256., 2 * math.log(3.) / math.log(min(odds)))
+    k = brentq(deviation, 0., upper, xtol=1e-13)
+    p = probabilities([x ** (-k) for x in odds], 3)
+    require(min(p) > 0, "1X2 conditioning failed")
+    return tuple(p)
 
 
 def consensus(odds, books=BOOKS):

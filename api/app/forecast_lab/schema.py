@@ -209,10 +209,16 @@ def lineup(row, cut, now, skipped):
 
 
 def project(slate, now):
-    fields(slate, ("mode", "day", "rows"))
+    fields(slate, ("mode", "day", "rows"), ("excluded",))
+    require(isinstance(slate.get("excluded", []), list), "excluded array required")
+    for item in slate.get("excluded", []):
+        fields(item, ("key", "reason"))
+        identity(item["key"])
+        identity(item["reason"])
     require(slate["mode"] in MODES and isinstance(slate["rows"], list), "invalid slate")
     midnight(slate["day"])
     rows = [candidate(slate["day"], r, slate["mode"], now) for r in slate["rows"]]
-    for key in ("key", "fixture"):
-        require(len({r[key] for r in rows}) == len(rows), f"duplicate {key}")
+    all_keys = [r["key"] for r in rows + slate.get("excluded", [])]
+    require(len(set(all_keys)) == len(all_keys), "duplicate key")
+    require(len({r["fixture"] for r in rows}) == len(rows), "duplicate fixture")
     return sorted(rows, key=lambda r: r["key"])

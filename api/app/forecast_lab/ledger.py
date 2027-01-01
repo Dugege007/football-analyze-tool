@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import sqlite3
+from functools import lru_cache
+from importlib.metadata import version
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -12,6 +14,17 @@ from .schema import BJ, digest, encode, fields, identity, midnight, number, pars
 ZERO = "0" * 64
 NAME = "forecast-lab.sqlite3"
 LABEL_ID = ("key", "fixture", "home", "away", "revision", "kickoff")
+
+
+@lru_cache(maxsize=2)
+def program(with_n5):
+    """Fit provenance, portable across checkouts with different line endings."""
+    root = Path(__file__).resolve().parent
+    files = [file for file in root.glob("*.py") if file.name not in {"demo.py", "report.py", "evaluation.py"}]
+    if with_n5:
+        files.extend((root.parent / "shadow_evaluable.py", root.parents[2] / "scripts/model/dc_model.py"))
+    return digest({"files": {f.name: digest(f.read_text(encoding="utf-8")) for f in files},
+                   "numpy": version("numpy"), "scipy": version("scipy")})
 
 
 def result(event, row, saved, live):
@@ -46,8 +59,9 @@ class Ledger:
         self.seals = {}
         self.rows = {}
         self.fixtures = set()
+        self.excluded = set()
         self.labels = {}
-        self.mode = self.config = None
+        self.mode = self.config = self.program = None
         self.tail = ZERO
         self.seq = 0
         self.saved = None
@@ -65,13 +79,18 @@ class Ledger:
         self.saved = timestamp(event["saved"])
         if event["kind"] == "seal":
             self.mode, self.config = event["mode"], event["config"]
+            self.program = event.get("program")
             self.seals[(event["day"], event["slot"])] = (event, checksum)
+            self.excluded.update(item["key"] for item in event.get("excluded", []))
             for row in event["rows"]:
                 self.rows[row["key"]] = row
                 self.fixtures.add(row["fixture"])
         else:
             for item in event["items"]:
-                self.labels.setdefault(item["result"]["key"], []).append(item)
+                key = item["result"]["key"]
+                require(key in self.rows and digest(self.rows[key]) == item["forecast"],
+                        "result does not refer to its sealed forecast")
+                self.labels.setdefault(key, []).append(item)
         self.seq += 1
         self.tail = checksum
 
@@ -118,22 +137,26 @@ class Ledger:
             require(prior[0]["input"] == request and prior[0]["config"] == signature,
                     "seal conflict; use a separate experiment")
             return prior[1]
+        software = program("n5" in config)
         if self.seals:
+            require(self.program == software, "prediction program changed; start a new experiment")
             require(self.mode == slate["mode"] and self.config == signature, "mode or configuration changed")
             require(day >= max(day_key[0] for day_key in self.seals), "out of order slate")
         now = datetime.now(BJ)
         rows = project(slate, now)
         if slate["mode"] == "live":
             require(now >= midnight(day), "seal before training cutoff")
-        require(not any(r["key"] in self.rows or r["fixture"] in self.fixtures for r in rows),
+        excluded = slate.get("excluded", [])
+        require(not any(r["key"] in self.excluded or r["key"] in self.rows for r in rows + excluded)
+                and not any(r["fixture"] in self.fixtures for r in rows),
                 "fixture already sealed")
         train = self.history(day)
         predictions = forecast(day, rows, train, config)
         require(len(predictions) == len(rows), "prediction count mismatch")
         for row, models in zip(rows, predictions, strict=True):
             row["models"] = models
-        payload = dict(day=day, slot=slot, mode=slate["mode"], input=request, config=signature,
-                       pressure=config["pressure"],
+        payload = dict(day=day, slot=slot, mode=slate["mode"], input=request, config=signature, program=software,
+                       pressure=config["pressure"], excluded=excluded,
                        trained=len(train), training=digest([[r["key"], digest(s)] for r, s in train]),
                        freeze=midnight(day).isoformat(), rows=rows)
         saved = datetime.now(BJ)

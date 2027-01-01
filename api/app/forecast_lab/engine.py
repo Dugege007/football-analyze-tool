@@ -1,6 +1,7 @@
 """Day-frozen offline model execution."""
-from .probability import consensus, forecast, invert, missing
-from .schema import BOOKS, number
+from .probability import consensus, forecast, invert, missing, power
+from .market import Calibration, Margins, market_history, replacements
+from .schema import BOOKS, EXTRA, fields, number, require
 
 
 def target(row):
@@ -18,8 +19,31 @@ def market(row, pressure):
 
 
 def predict(day, rows, history, config):
+    fields(config, ("pressure",), ("learning", "n5"))
     pressure = number(config["pressure"], 0, .5)
     results = [{} if r["reasons"] else {"market": market(r, pressure)} for r in rows]
+    if "learning" in config:
+        params = config["learning"]
+        fields(params, ("minimum", "ridge", "tail_prior"))
+        require(type(params["minimum"]) is int and params["minimum"] > 0, "invalid minimum")
+        for key in ("ridge", "tail_prior"):
+            number(params[key], 1e-8, 1e8)
+        records = list(market_history(history))
+        calibration = Calibration(records, params)
+        margins = Margins(records, params)
+        for row, models in zip(rows, results, strict=True):
+            base = models.get("market", {})
+            if "p" not in base or not row["paired"]:
+                continue
+            pin = target(row)
+            try:
+                power(tuple(row["quote"]["odds"][EXTRA]))
+            except ValueError:
+                models["residual"] = missing("invalid_extra")
+                continue
+            models.update(replacements(row["quote"]["odds"], pin, pressure))
+            models.update(calibration.predict(row, base["outcome"], pin, pressure))
+            models["margin"] = margins.predict(base, pin, pressure)
     if "n5" in config:
         from . import n5
         model = n5.fit(day, history, config["n5"])

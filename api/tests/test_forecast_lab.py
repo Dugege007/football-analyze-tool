@@ -206,3 +206,38 @@ def test_invert_and_exchange(q):
     assert outcome(p) == pytest.approx(q, abs=1e-11)
     assert other[::-1] == pytest.approx(p, abs=1e-9)
     assert min(p) >= 0 and sum(p) == pytest.approx(1)
+
+
+def test_exclusions_and_program_are_preserved(tmp_path, monkeypatch):
+    slate, _ = one()
+    slate["excluded"] = [{"key": "anonymous-1", "reason": "no_market"}]
+    with open_lab(tmp_path, create=True) as lab:
+        ref = lab.seal(slate, DEMO, predict)
+        data = report(lab)
+        assert data["days"][0]["excluded"] == slate["excluded"]
+        assert len(data["days"][0]["program"]) == 64
+        with pytest.raises(ValueError, match="already sealed"):
+            lab.seal(dict(slate, day="2024-01-02", rows=[]), DEMO, predict)
+        with pytest.raises(ValueError, match="duplicate key"):
+            checked(dict(slate, excluded=[dict(slate["excluded"][0], key=slate["rows"][0]["key"])]))
+        monkeypatch.setattr("app.forecast_lab.ledger.program", lambda _: "new release")
+        assert lab.seal(slate, DEMO, predict) == ref
+        with pytest.raises(ValueError, match="program changed"):
+            lab.seal(dict(slate, day="2024-01-02", rows=[], excluded=[]), DEMO, predict)
+
+
+def test_cli_accepts_explicit_configuration_section(tmp_path, monkeypatch):
+    import runpy
+    from pathlib import Path
+    from app.forecast_lab.schema import encode
+
+    entry = Path(__file__).parents[1] / "scripts" / "forecast_lab.py"
+    slate, _ = one()
+    (tmp_path / "s").write_text(encode(slate), encoding="utf8")
+    (tmp_path / "p").write_text(encode({"ForecastLab": DEMO, "other": None}), encoding="utf8")
+    monkeypatch.setattr("sys.argv", [str(entry), "seal", "--store", str(tmp_path), "--slate",
+                                     str(tmp_path / "s"), "--params", str(tmp_path / "p")])
+    monkeypatch.setattr("sys.path", list(__import__("sys").path))
+    runpy.run_path(str(entry), run_name="__main__")
+    with open_lab(tmp_path, readonly=True) as lab:
+        assert lab.config == digest(DEMO)

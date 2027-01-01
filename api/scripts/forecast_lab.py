@@ -40,7 +40,10 @@ def main():
     with open_lab(args.store, create=args.cmd in ("seal", "demo"),
                   readonly=args.cmd in ("report", "verify")) as lab:
         if args.cmd == "seal":
-            seal = lab.seal(read(args.slate), read(args.params), predict, slot=args.slot)
+            params = read(args.params)
+            if "ForecastLab" in params:
+                params = params["ForecastLab"]
+            seal = lab.seal(read(args.slate), params, predict, slot=args.slot)
             print(encode({"seal": seal}))
         elif args.cmd == "score":
             print(encode({"added": lab.update(read(args.results))}))

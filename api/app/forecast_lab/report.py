@@ -19,7 +19,8 @@ def report(lab, as_of=None):
               (event["rows"] and all(timestamp(r["cut"]) >= as_of for r in event["rows"]))):
             continue
         days.append({k: event[k] for k in ("day", "slot", "saved", "freeze", "trained", "input",
-                                           "config", "training", "pressure")} | {"seal": checksum})
+                                           "config", "training", "pressure")} |
+                    {"seal": checksum, "program": event.get("program"), "excluded": event.get("excluded", [])})
         for original in event["rows"]:
             if timestamp(original["cut"]) >= as_of and lab.mode != "live":
                 continue
