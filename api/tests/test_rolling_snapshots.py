@@ -150,3 +150,41 @@ def test_cli_projection_and_safety(monkeypatch, tmp_path):
     with pytest.raises(SystemExit, match="outside web"):
         run(CLI.parents[2] / "web" / "unsafe-forecast-receipts.json")
     assert a.read_bytes() == original
+
+def test_uses_one_verified_body_per_path(monkeypatch, tmp_path):
+    from app.adaptive_forecast import sporttery
+    path = capture(tmp_path, "a", 12)
+    calls = []
+    original = sporttery.gzip.open
+
+    def count_reads(*args, **kwargs):
+        calls.append(args[0])
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(sporttery.gzip, "open", count_reads)
+    assert ordinary(compare_receipts([path], END))["odds"][0] == 2.
+    assert calls == [path]
+
+
+@pytest.mark.parametrize("changes", [
+    {"matchId": [1]}, {"matchId": True}, {"homeTeamId": {"bad": 1}},
+    {"awayTeamId": ["22"]}, {"matchId": "0"}
+])
+def test_structured_or_false_ids_cannot_create_teams_or_matches(tmp_path, changes):
+    path = capture(tmp_path, "identity", 12, **changes)
+    with pytest.raises(ValueError):
+        compare_receipts([path], END)
+
+
+def test_isolate_bad_odds_shape_from_good_handicap(tmp_path):
+    path = capture(tmp_path, "malformed", 12, had=["bad"])
+    result = compare_receipts([path], END)
+    event = result["observations"][0]
+    assert [q["market"] for q in event["selected"]] == ["integer"]
+    assert "invalid_had" in event["versions"][0]["notes"]
+
+
+def test_reject_invalid_server_date_type(tmp_path):
+    path = capture(tmp_path, "bad_clock", 12, server={"time": "invalid"})
+    with pytest.raises(ValueError):
+        compare_receipts([path], END)

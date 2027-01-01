@@ -5,7 +5,7 @@ from collections import defaultdict
 from datetime import timedelta
 from itertools import groupby
 
-from app.adaptive_forecast.sporttery import _event, import_schedule, receipt
+from app.adaptive_forecast.sporttery import _event, parse_schedule, receipt
 from app.forecast_lab.schema import digest, midnight, require, timestamp
 
 
@@ -14,7 +14,7 @@ def _parse(path, at):
     sections, seen, checksum = receipt(path)
     if seen > at:
         return None
-    rows, source, omitted = import_schedule(path)
+    rows, source, omitted = parse_schedule(sections, seen, checksum)
     after = path.stat()
     require((before.st_ino, before.st_size, before.st_mtime_ns) ==
             (after.st_ino, after.st_size, after.st_mtime_ns), "receipt changed while reading")

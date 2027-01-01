@@ -26,6 +26,8 @@ def receipt(path, received=None):
         require(received is None, "cannot override a recorded time")
         received = timestamp(doc["done"])
         require(timestamp(doc["time"]) <= received, "invalid receipt order")
+        if doc.get("server") is not None:
+            require(isinstance(doc["server"], str), "invalid server clock")
         if doc.get("server"):
             server = parsedate_to_datetime(doc["server"])
             require(server.tzinfo and abs((server - received).total_seconds()) < 180, "clock mismatch")
@@ -35,13 +37,20 @@ def receipt(path, received=None):
         doc = parse(data.decode("utf-8-sig"))
     else:
         received = timestamp(received)
-    require(str(doc["errorCode"]) == "0" and doc.get("success", True) is True, "schedule error")
-    return doc["value"]["matchInfoList"], received, hashlib.sha256(data).hexdigest()
+    require(isinstance(doc, dict) and str(doc.get("errorCode")) == "0"
+            and doc.get("success", True) is True, "schedule error")
+    value = doc.get("value")
+    require(isinstance(value, dict) and isinstance(value.get("matchInfoList"), list),
+            "invalid schedule sections")
+    return value["matchInfoList"], received, hashlib.sha256(data).hexdigest()
 
 
-def _team(item, side):
-    value = item.get(side + "TeamId")
-    return f"jc:{value}" if value and str(value) != "0" else None
+def _identifier(value, required=False):
+    if not required and (value is None or (type(value) in (str, int) and value in ("", "0", 0))):
+        return None
+    require(type(value) in (str, int) and re.fullmatch("[1-9][0-9]*", str(value)),
+            "invalid schedule identifier")
+    return f"jc:{value}"
 
 
 def _event(x):
@@ -50,18 +59,26 @@ def _event(x):
     require(re.fullmatch("周[一二三四五六日][0-9]{3}", code) and int(code[2:]) > 0
             and code[1] == WEEK[day.weekday()] and str(x["matchNum"]) == str(day.weekday()+1) + code[2:]
             and x["matchNumDate"] == day.strftime("%y%m%d"), "schedule day mismatch")
-    require(x["matchId"], "missing competition ID")
+    fixture = _identifier(x["matchId"], required=True)
     ko = timestamp(x["matchDate"] + "T" + x["matchTime"] + "+08:00")
     require(0 <= (ko.date() - day).days <= 1, "kickoff date mismatch")
-    return dict(key=f"{day.isoformat()}|{code[1:]}", fixture=f"jc:{x['matchId']}",
-                home=_team(x, "home"), away=_team(x, "away"), kickoff=ko.isoformat())
+    return dict(key=f"{day.isoformat()}|{code[1:]}", fixture=fixture,
+                home=_identifier(x.get("homeTeamId")), away=_identifier(x.get("awayTeamId")),
+                kickoff=ko.isoformat())
 
 
 def import_schedule(path, received=None):
-    sections, seen, checksum = receipt(path, received)
+    return parse_schedule(*receipt(path, received))
+
+
+def parse_schedule(sections, seen, checksum):
+    """Derive quotes and fixture IDs from exactly the bytes whose digest was checked."""
     rows, prices, omissions = [], [], []
     for section in sections:
+        require(isinstance(section, dict) and isinstance(section.get("subMatchList"), list),
+                "invalid schedule group")
         for x in section["subMatchList"]:
+            require(isinstance(x, dict), "invalid schedule item")
             ids = _event(x)
             if x["matchStatus"] != "Selling" or x["isHide"] != 0:
                 omissions.append(dict(key=ids["key"], reason="not_selling"))
