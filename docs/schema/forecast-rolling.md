@@ -140,3 +140,16 @@ python api/scripts/forecast_rolling.py stats --input data/stats-example.json --a
 - **学习顺序**　统一将时刻转为北京时间。按判断日先后更新组合，判断当天的全部比赛使用同一批历史。进入学习的反馈必须在判断日零点之前已收到、已核准、已过开球后四小时。衰减天数为判断日到历史比赛业务日的间隔。提前给出的判断不能利用其后到比赛当天之间出现的赛果。
 - **评分与显示**　查询时刻 `--at` 仍控制可见性及能否评分。行顺序、分月和赛事汇总仍按比赛归属。额外模式的 `forecast-rolling/1` 只新增顶层 `learning_clock` 为 `issued-day`，工作台据此显示学习截止日。旧报告没有这个字段，仍按业务日处理。
 - **验收与回退**　核对跨日、跨月、错序、时区、零点边界、未来反馈扰动、次日开球与前端显隐。全为当日判断时，两种模式的预测、评分与阶段汇总应相同。旧调用的输出保持兼容，移除选项即恢复原规则。
+
+### 试用跨日回放
+
+在项目根目录执行。示例把前两场判断放在北京时间 2 月 29 日晚，比赛归到 3 月 1 日和 2 日。以后重跑请换用新的输出文件名。
+
+```powershell
+python api/scripts/forecast_rolling.py example --issued-day --out data/issued-input.json
+python api/scripts/forecast_rolling.py blend --issued-day --input data/issued-input.json --at 2024-03-07T00:00:00+08:00 --out data/issued-report.json
+```
+
+在预测工作台打开第二个文件，选择「判断时间 → 提前判断」可见 2 场，「业务日内判断」可见 4 场。月份仍为 3 月。切到单场复查，第一场的学习只使用 2 月 29 日北京零点前已满足时限的反馈。独立 HTML 沿用[原有生成方法](#工作台和离线报告)。若同组并非每场都有同一个参照，先按可用参照分开输入，每一组都要在 `policy.reference` 指定本组参照。跨组不能直接比较平均误差。
+
+只做评分时，可把反馈的 `strength` 设为 0。候选的得分保留，反馈不会改变后续组合。已有同日文件无需添加新选项。
