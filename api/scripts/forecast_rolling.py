@@ -51,10 +51,14 @@ def main():
         panel.add_argument("--policy", type=Path, help="explicit settings or a ForecastRolling section")
         panel.add_argument("--at", required=True, help="evaluation as-of time with UTC offset")
         panel.add_argument("--out", type=Path, required=True)
+        if name == "blend":
+            panel.add_argument("--issued-day", action="store_true",
+                               help="allow early forecasts and learn only before their issue date in Beijing")
     template = commands.add_parser("example", help="write a fictional forecast panel")
     example_mode = template.add_mutually_exclusive_group()
     example_mode.add_argument("--teams", action="store_true", help="write fictional team observations")
     example_mode.add_argument("--stats", action="store_true", help="write fictional match statistics")
+    example_mode.add_argument("--issued-day", action="store_true", help="include early forecasts")
     template.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     out = args.out
@@ -67,15 +71,20 @@ def main():
         count = len(audit["projection"]["rows"])
         require(count or not args.project, "no projectable rows; inspect the audit report")
     elif args.action == "example":
-        factory = stats_example if args.stats else team_example if args.teams else example
-        data = factory()
+        if args.teams or args.stats:
+            data = team_example() if args.teams else stats_example()
+        else:
+            data = example(issued_day=args.issued_day)
         count = len(data["rows"])
     else:
         supplied = read_json(args.input)
         if args.policy:
             supplied = with_policy(supplied, args.policy, args.action)
-        run = {"teams": teams, "stats": stats, "blend": replay}[args.action]
-        data = run(supplied, args.at)
+        if args.action == "blend":
+            data = replay(supplied, args.at, issued_day=args.issued_day)
+        else:
+            run = teams if args.action == "teams" else stats
+            data = run(supplied, args.at)
         count = len(data["rows"])
     content = (encode(data) + "\n").encode("utf-8")
     require(len(content) <= LIMIT, "output exceeds 64 MiB; reduce the sample or candidate count")

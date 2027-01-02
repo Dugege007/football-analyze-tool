@@ -187,3 +187,105 @@ def test_example_and_blend_commands(monkeypatch, tmp_path):
     assert json.loads(raw.read_bytes()) == example()
     run("blend", "--out", out, "--input", raw, "--at", AT)
     assert json.loads(out.read_bytes()) == replay(example(), AT)
+
+
+def test_issue_day_orders_by_information_then_reports_by_business_day():
+    data = example()
+    data["policy"]["half_life"] = 1
+    prior, later, early, same, *_ = data["rows"]
+    prior["result"].pop("cleared")
+    # Later fixture issued earlier. It must not see the result before its own issue date.
+    early["produced"] = "2024-02-29T15:59:59.999999Z"
+    same["produced"] = "2024-03-01T23:59:59.999999+08:00"
+    data["rows"] = [early, same, later, prior]
+    with pytest.raises(ValueError, match="business day"):
+        replay(data, AT)
+    report = replay(data, AT, issued_day=True)
+    assert report["learning_clock"] == "issued-day"
+    assert list(report["months"]) == ["2024-03"]
+    assert report["months"]["2024-03"]["n"] == 4
+    assert [r["key"] for r in report["rows"]] == [f"example-{i}" for i in range(1, 5)]
+    assert report["rows"][2]["produced"] == "2024-02-29T23:59:59.999999+08:00"
+    assert [r["prediction"]["support"]["alternate"]["overall"] for r in report["rows"]] == [0, .5, 0, 0]
+    assert report == replay(dict(data, rows=list(reversed(data["rows"]))), AT, issued_day=True)
+    prior["result"]["actual"] = 2
+    changed = replay(data, AT, issued_day=True)
+    assert changed["rows"][1]["prediction"] != report["rows"][1]["prediction"]
+    for index in (0, 2, 3):
+        assert changed["rows"][index]["prediction"] == report["rows"][index]["prediction"]
+
+
+def test_issue_day_strict_midnight_and_delayed_clearance():
+    data = example()
+    data["policy"]["half_life"] = 1
+    first, _, _, third, _, fourth = data["rows"]
+    third["produced"] = "2024-03-02T16:00:00Z"
+    fourth["produced"] = "2024-03-03T16:00:00Z"
+    data["rows"] = [first, third, fourth]
+    report = replay(data, AT, issued_day=True)
+    assert report["rows"][1]["prediction"]["support"]["alternate"]["overall"] == 0
+    assert report["rows"][2]["prediction"]["support"]["alternate"]["overall"] == .125
+    first["result"]["cleared"] = "2024-03-02T15:59:59.999999Z"
+    changed = replay(data, AT, issued_day=True)
+    assert changed["rows"][1]["prediction"]["support"]["alternate"]["overall"] == .25
+    assert changed["rows"][2]["prediction"] == report["rows"][2]["prediction"]
+
+
+def test_issue_day_visibility_before_business_day_and_legacy_equivalence():
+    legacy = replay(example(), AT)
+    issued = replay(example(), AT, issued_day=True)
+    assert issued.pop("learning_clock") == "issued-day"
+    assert issued == legacy
+    data = example(issued_day=True)
+    instant = data["rows"][0]["produced"]
+    visible = replay(data, instant, issued_day=True)
+    assert len(visible["rows"]) == 2
+    assert all("feedback" not in r and "scores" not in r for r in visible["rows"])
+    assert visible["overall"]["scored"] == 0
+    assert visible["overall"]["candidates"]["base"] == {"n": 2, "scored": 0}
+
+
+@pytest.mark.parametrize("made,ko", [
+    ("2024-03-01T18:00:00+08:00", "2024-03-01T19:00:00+08:00"),
+    ("2024-03-01T22:00:00+08:00", "2024-03-02T04:00:00+08:00"),
+    ("2024-02-29T10:00:00+08:00", "2024-03-01T00:00:00+08:00"),
+    ("2024-02-29T10:00:00+08:00", "2024-03-03T00:00:00+08:00"),
+    ("2024-02-29T10:00:00", "2024-03-01T19:00:00+08:00"),
+])
+def test_issue_day_keeps_cutoff_kickoff_and_timezone_checks(made, ko):
+    data = example()
+    data["rows"][0].update(produced=made, kickoff=ko, result=None)
+    with pytest.raises(ValueError):
+        replay(data, AT, issued_day=True)
+
+
+def test_issue_day_eve_and_next_day_kickoff():
+    data = example()
+    item = data["rows"][0]
+    item.update(produced="2024-02-29T20:00:00+08:00", kickoff="2024-03-02T04:00:00+08:00",
+                result=dict(actual=2, strength=1, received="2024-03-02T06:00:00+08:00"))
+    assert "feedback" not in replay(data, "2024-03-02T07:59:59.999999+08:00", issued_day=True)["rows"][0]
+    assert replay(data, "2024-03-02T08:00:00+08:00", issued_day=True)["rows"][0]["feedback"]["actual"] == 2
+    with pytest.raises(ValueError):
+        replay(data, AT, issued_day="false")
+
+
+def test_issue_day_command_is_opt_in(monkeypatch, tmp_path):
+    cli = Path(__file__).parents[1] / "scripts" / "forecast_rolling.py"
+
+    def run(*args):
+        monkeypatch.setattr(sys, "path", list(sys.path))
+        monkeypatch.setattr(sys, "argv", [str(cli), *map(str, args)])
+        runpy.run_path(str(cli), run_name="__main__")
+
+    raw = tmp_path / "early.json"
+    out = tmp_path / "checked.json"
+    run("example", "--issued-day", "--out", raw)
+    with pytest.raises(SystemExit, match="business day"):
+        run("blend", "--input", raw, "--at", AT, "--out", out)
+    for action in ("teams", "stats"):
+        with pytest.raises(SystemExit):
+            run(action, "--issued-day", "--input", raw, "--at", AT, "--out", out)
+    assert not out.exists()
+    run("blend", "--issued-day", "--input", raw, "--at", AT, "--out", out)
+    assert json.loads(out.read_bytes()) == replay(example(issued_day=True), AT, issued_day=True)

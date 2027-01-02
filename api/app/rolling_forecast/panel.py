@@ -14,19 +14,22 @@ MIXES = ("fixed", "overall", "league")
 RESERVED = {"__proto__", "constructor", "prototype"}
 
 
-def window(r):
+def window(r, *, issued_day=False):
     day = midnight(r["day"])
     kickoff = timestamp(r["kickoff"])
     made = timestamp(r["produced"])
     require(day < kickoff < day + timedelta(days=2), "kickoff outside day")
     cutoff = min(day + timedelta(hours=22), kickoff - timedelta(hours=1))
-    require(day <= made < cutoff, "forecast must be on its business day before cutoff")
+    if issued_day:
+        require(made < cutoff, "forecast must be before cutoff")
+    else:
+        require(day <= made < cutoff, "forecast must be on its business day before cutoff")
     return day, kickoff, made, cutoff
 
 
-def _row(r, cfg):
+def _row(r, cfg, *, issued_day=False):
     fields(r, ("key", "day", "league", "kickoff", "produced", "models"), ("result", "display"))
-    _, kickoff, made, _ = window(r)
+    _, kickoff, made, _ = window(r, issued_day=issued_day)
     validate_vectors(r["models"], cfg)
     require(identity(r["league"]) not in RESERVED, "reserved group name")
     record = dict(key=identity(r["key"]), day=r["day"], league=r["league"],
@@ -90,8 +93,9 @@ def _loss(p, actual):
                 brier=math.fsum((x - int(i == actual)) ** 2 for i, x in enumerate(p)))
 
 
-def replay(data, at):
-    """Evaluation is as of 'at'. Feedback enters training strictly after the ready time."""
+def replay(data, at, *, issued_day=False):
+    """Learn at Beijing midnight on the business day, or on the actual issue day."""
+    require(type(issued_day) is bool, "issued_day must be a boolean")
     fields(data, ("schema", "policy", "rows"))
     require(data["schema"] == "forecast-panel/1", "expected forecast-panel/1")
     limit = timestamp(at)
@@ -102,7 +106,7 @@ def replay(data, at):
             "expected 1..100000 games")
     rows = []
     for item in data["rows"]:
-        r = _row(item, cfg)
+        r = _row(item, cfg, issued_day=issued_day)
         if timestamp(r["produced"]) > limit:
             continue
         if "feedback" in r and timestamp(r["feedback"]["ready"]) > limit:
@@ -112,9 +116,15 @@ def replay(data, at):
     require(rows and len({r["key"] for r in rows}) == len(rows), "empty or duplicate visible key")
     pending = sorted((timestamp(r["feedback"]["ready"]), r["key"], r)
                      for r in rows if "feedback" in r)
-    by_month, by_league = defaultdict(list), defaultdict(list)
+
+    # produced was normalized to Beijing time in _row. Forecasts may be made
+    # out of fixture order, but the report and its denominators stay in fixture order.
+    def training_day(row):
+        return row["produced"][:10] if issued_day else row["day"]
+
+    processing = sorted(rows, key=training_day) if issued_day else rows
     used = 0
-    for label, group in groupby(rows, key=lambda r: r["day"]):
+    for label, group in groupby(processing, key=training_day):
         start = midnight(label)
         day = start.toordinal()
         while used < len(pending) and pending[used][0] < start:
@@ -131,14 +141,19 @@ def replay(data, at):
                 row["model_scores"] = {name: _loss(p, y) for name, p in row["models"].items()}
                 scores["reference"] = row["model_scores"][cfg["reference"]]
                 row["scores"] = scores
-            by_month[label[:7]].append(row)
-            by_league[row["league"]].append(row)
-    return dict(schema="forecast-rolling/1", at=limit.isoformat(), eligible=False, policy=cfg,
-                overall=_summary(rows), months={k: _summary(v) for k, v in by_month.items()},
-                leagues={k: _summary(v) for k, v in by_league.items()}, rows=rows)
+    by_month, by_league = defaultdict(list), defaultdict(list)
+    for row in rows:
+        by_month[row["day"][:7]].append(row)
+        by_league[row["league"]].append(row)
+    report = dict(schema="forecast-rolling/1", at=limit.isoformat(), eligible=False, policy=cfg,
+                  overall=_summary(rows), months={k: _summary(v) for k, v in by_month.items()},
+                  leagues={k: _summary(v) for k, v in by_league.items()}, rows=rows)
+    if issued_day:
+        report["learning_clock"] = "issued-day"
+    return report
 
 
-def example():
+def example(*, issued_day=False):
     """Fictional numbers to demonstrate delayed feedback, missing models and pending matches."""
     rows = []
     for i in range(1, 7):
@@ -152,6 +167,9 @@ def example():
             row["result"] = dict(actual=(i + 2) % 3, strength=.5 if i == 3 else 1,
                                  received=d + "T21:00:00+08:00")
         rows.append(row)
+    if issued_day:
+        for row in rows[:2]:
+            row["produced"] = "2024-02-29T21:00:00+08:00"
     rows[0]["result"]["cleared"] = "2024-03-03T00:00:00+08:00"
     policy = dict(reference="base", priors=dict(base=1, alternate=1),
                   half_life=21, shrink=5, rate=6)
