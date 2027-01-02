@@ -91,7 +91,7 @@ function Match({r, doc}: {r: RollingRow, doc: Rolling}) {
     <section className="fl-panel">
       <div className="fl-line">
         <div><h2>{r.key}</h2><small>{(r.history || r.statistics || r.display) && identity(r) + '　·　'}
-          {r.display ? r.display.league + ' · ' : '赛事 '}{r.league}</small></div>
+          {r.display && r.display.league !== r.league ? r.display.league + ' · ' : '赛事 '}{r.league}</small></div>
         <label className="fl-pick"><span>混合方式</span>
           <select value={mix} aria-label="混合方式" onChange={e => setMix(e.target.value as typeof mix)}>
             {mixes.map(k => <option key={k} value={k}>{methods[k]}</option>)}
@@ -127,7 +127,9 @@ function Match({r, doc}: {r: RollingRow, doc: Rolling}) {
           })}</tbody>
         </table>
       </div>
-      <p>最后一列为此前有参照、且反馈已可用于学习的折算场数。统计截止到业务日零点之前。</p>
+      <p>最后一列为此前有参照、且反馈已可用于学习的折算场数。{doc.learning_clock === 'issued-day'
+        ? `只用 ${r.produced.slice(0, 10)} 北京时间零点之前可学习的反馈。`
+        : '统计截止到业务日零点之前。'}</p>
       {f ? <details key={r.key}>
         <summary>展开本场赛果和反馈</summary>
         <p>实际 <b>{targets[f.actual]}</b>　·　学习权重 {pct(f.strength)}
@@ -175,30 +177,33 @@ export default function RollingLab({doc, wanted, demo}: {doc: Rolling, wanted?: 
   const [status, setStatus] = useState('')
   const [quote, setQuote] = useState('')
   const [coverage, setCoverage] = useState('')
+  const [timing, setTiming] = useState('')
+  const issued = doc.learning_clock === 'issued-day'
   const obs = doc.observations
   const rows = useMemo(() => doc.rows.filter(r => (!month || r.day.startsWith(month)) &&
     (!league || r.league === league) && (!quote || r.history?.price === quote) &&
     (!coverage || (r.statistics && statGroup(r.statistics) === coverage)) &&
+    (!timing || (r.produced.slice(0, 10) < r.day ? 'early' : 'same') === timing) &&
     (!status || (status === 'pending' ? !r.feedback :
       status === 'scored' ? r.feedback : status === 'only' ? r.feedback?.strength === 0 :
       status === 'full' ? r.feedback?.strength === 1 : r.feedback && r.feedback.strength > 0 && r.feedback.strength < 1))),
-    [doc, month, league, status, quote, coverage])
+    [doc, month, league, status, quote, coverage, timing])
   const scored = rows.filter(r => r.scores).length
   const missing = wanted && !doc.rows.some(r => r.key === wanted)
   const leagues = useMemo(() => {
     const labels = new Map<string, string>()
     for (const row of doc.rows) {
-      if (row.display && !labels.has(row.league)) labels.set(row.league, row.display.league)
+      if (row.display && row.display.league !== row.league && !labels.has(row.league)) labels.set(row.league, row.display.league)
     }
     return labels
   }, [doc])
   return <div className="fl-view">
     <p className="fl-context">{demo ? '虚构示例，仅演示按日更新和候选缺席。' : '本机滚动模拟，外部预测的来源和时钟请与原件核对。'}
-      {'　'}截至 {at(doc.at)}（北京）</p>
+      {'　'}截至 {at(doc.at)}（北京）{issued && '。月份按比赛业务日归属，学习按实际判断日截止。'}</p>
     {missing && <p role="alert" className="fl-alert">报告中没有 {wanted}，下方显示当前筛选的比赛。</p>}
     <div className="fl-tabs">{['模型对照','单场复查'].map((t, i) =>
       <button key={t} aria-pressed={tab === i} onClick={() => setTab(i)}>{t}</button>)}
-      <span>按业务日零点更新</span>
+      <span>{issued ? '按判断日零点更新' : '按业务日零点更新'}</span>
     </div>
     <section className="fl-panel roll-filter">
       <label>月份<select aria-label="月份" value={month} onChange={e => setMonth(e.target.value)}>
@@ -213,6 +218,9 @@ export default function RollingLab({doc, wanted, demo}: {doc: Rolling, wanted?: 
         <option value="">全部反馈</option><option value="scored">已计分</option><option value="pending">未决</option>
         <option value="only">只评分</option><option value="partial">降权学习</option><option value="full">全权学习</option>
       </select></label>
+      {issued && <label>判断时间<select aria-label="判断时间" value={timing} onChange={e => setTiming(e.target.value)}>
+        <option value="">全部判断</option><option value="early">提前判断</option><option value="same">业务日内判断</option>
+      </select></label>}
       {doc.history_policy && <label>当场报价<select aria-label="当场报价" value={quote} onChange={e => setQuote(e.target.value)}>
         <option value="">全部状态</option><option value="accepted">截止前收到</option>
         <option value="absent">未收到</option><option value="late">迟到</option><option value="disabled">零权重</option>

@@ -100,6 +100,34 @@ const plain = JSON.parse(rolling)
 delete plain.history_policy
 for (const r of plain.rows) delete r.history
 assert.equal(parseLocal(JSON.stringify(plain)).schema, 'forecast-rolling/1')
+
+const earlyPanel = structuredClone(plain)
+earlyPanel.learning_clock = 'issued-day'
+earlyPanel.rows[0].produced = '2024-02-29T23:59:59.999999+08:00'
+assert.equal(parseLocal(JSON.stringify(earlyPanel)).learning_clock, 'issued-day')
+for (const mutate of [
+  d => { delete d.learning_clock },
+  d => { d.learning_clock = 'unknown' },
+  d => { d.learning_clock = null },
+  d => {
+    d.rows.at(-1).produced = '2024-03-05T16:00:00+08:00'
+    d.rows.at(-1).kickoff = '2024-03-06T00:00:00+08:00'
+  },
+  d => { d.rows[0].produced = d.rows[0].kickoff },
+  d => { d.rows[0].produced = '2024-02-29T20:00:00Z' },
+  d => {
+    d.at = '2024-03-06T22:00:00+08:00'
+    d.rows.at(-1).produced = d.at
+    d.rows.at(-1).kickoff = '2024-03-07T03:00:00+08:00'
+  },
+]) {
+  const bad = structuredClone(earlyPanel)
+  mutate(bad)
+  assert.throws(() => parseLocal(JSON.stringify(bad)), 'accepted bad issue-day metadata: ' + String(mutate))
+}
+const wrongMode = JSON.parse(rolling)
+wrongMode.learning_clock = 'issued-day'
+assert.throws(() => parseLocal(JSON.stringify(wrongMode)), 'team rating clocks must stay tied to the business day')
 for (const mutate of [
   d => { d.eligible = true },
   d => { d.at = '2024-03-06T11:59:59+08:00' },

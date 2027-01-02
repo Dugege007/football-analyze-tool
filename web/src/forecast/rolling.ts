@@ -39,6 +39,7 @@ type Summary = {
 }
 export type Rolling = {
   schema: 'forecast-rolling/1', eligible: false, at: string, rows: RollingRow[],
+  learning_clock?: 'issued-day',
   policy: {reference: string, priors: Record<string, number>, half_life: number, shrink: number, rate: number},
   history_policy?: {prior: number[], memory_days: number, rating_days: number, variance_days: number,
     noise: number, variance: number, clip: number, global_shrink: number, league_shrink: number},
@@ -71,13 +72,13 @@ function score(p: number[], actual: number, v: Score) {
     total(p.map((x, i) => (x - Number(i === actual)) ** 2))))
 }
 
-function validateRow(r: RollingRow, policy: Rolling['policy'], limit: bigint, history: boolean) {
+function validateRow(r: RollingRow, policy: Rolling['policy'], limit: bigint, history: boolean, issued: boolean) {
   const hour = 3600000000n
   check(id(r.key) && id(r.league) && date(r.day))
   const start = instant(r.day + 'T00:00:00+08:00')
   const produced = instant(r.produced), kickoff = instant(r.kickoff)
-  check(start <= produced && produced <= limit && produced < start + 22n * hour &&
-    produced < kickoff - hour && kickoff < start + 48n * hour)
+  check((issued || start <= produced) && produced <= limit && produced < start + 22n * hour &&
+    produced < kickoff - hour && start < kickoff && kickoff < start + 48n * hour)
   const ref = policy.reference
   const names = Object.keys(r.models)
   check(Object.hasOwn(r.models, ref) && !Array.isArray(r.models))
@@ -243,11 +244,14 @@ export function checkRolling(doc: Rolling): Rolling {
     check([cfg.variance, cfg.noise, cfg.global_shrink, cfg.league_shrink].every(x => valid(x, 1e-6, 1e6)))
   }
   checkStats(doc)
+  const issued = doc.learning_clock === 'issued-day'
+  check(doc.learning_clock === undefined ||
+    (issued && doc.history_policy === undefined && doc.stat_policy === undefined))
   let day = ''
   const seen = new Set<string>()
   const fixtures = new Set<string>()
   for (const row of doc.rows) {
-    validateRow(row, p, at, !!doc.history_policy)
+    validateRow(row, p, at, !!doc.history_policy, issued)
     checkBasis(row, p.reference, doc.stat_policy)
     const teams = row.history ?? row.statistics
     if (teams?.home && teams.away) {
